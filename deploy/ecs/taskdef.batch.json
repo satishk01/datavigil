@@ -14,8 +14,12 @@
       "command": ["batch", "{{MANIFEST_CONTAINER_PATH}}"],
       "environment": [
         { "name": "DATAVIGIL_HOME", "value": "/data" },
+        { "name": "DATAVIGIL_LLM_PROVIDER", "value": "{{LLM_PROVIDER}}" },
+        { "name": "DATAVIGIL_LLM_MODEL", "value": "{{LLM_MODEL}}" },
+        { "name": "DATAVIGIL_LLM_REGION", "value": "{{REGION}}" },
         { "name": "AWS_REGION", "value": "{{REGION}}" }
       ],
+      "secrets": [],
       "mountPoints": [
         { "sourceVolume": "dvstate", "containerPath": "/data", "readOnly": false }
       ],

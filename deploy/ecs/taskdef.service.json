@@ -21,6 +21,7 @@
         { "name": "DATAVIGIL_LLM_REGION", "value": "{{REGION}}" },
         { "name": "AWS_REGION", "value": "{{REGION}}" }
       ],
+      "secrets": [],
       "mountPoints": [
         { "sourceVolume": "dvstate", "containerPath": "/data", "readOnly": false }
       ],

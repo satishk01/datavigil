@@ -75,7 +75,8 @@ aws iam create-role --role-name ecsTaskExecutionRole \
 aws iam attach-role-policy --role-name ecsTaskExecutionRole \
   --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
 
-# task role (what the app itself may call — Bedrock, RDS, Secrets Manager)
+# task role (what the app itself may call — Bedrock, RDS, Secrets Manager,
+# S3 buckets for s3 sources / ETL s3 targets)
 aws iam create-role --role-name datavigil-task \
   --assume-role-policy-document file://deploy/iam/ecs-task-trust.json 2>/dev/null || true
 aws iam put-role-policy --role-name datavigil-task \
@@ -109,6 +110,17 @@ echo "SG=$SG"
 
 Inline JSON — no templates needed. `DATAVIGIL_LLM_PROVIDER=none` keeps AI
 features off; set it to `bedrock` and a model to enable them.
+
+To require an `X-API-Key` header on every `/api/*` call, store the key in
+Secrets Manager and add a `secrets` entry to the container definition
+(preferred), or add `DATAVIGIL_API_KEY` to `environment` for a quick test:
+
+```json
+"secrets": [
+  { "name": "DATAVIGIL_API_KEY",
+    "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT:secret:datavigil-api-key" }
+]
+```
 
 ```bash
 cat > /tmp/datavigil-td.json <<EOF
@@ -229,6 +241,23 @@ aws ecs run-task --cluster $CLUSTER --launch-type FARGATE \
   --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_1],securityGroups=[$SG],assignPublicIp=ENABLED}" \
   --overrides '{"containerOverrides":[{"name":"datavigil","command":["batch","/app/samples/batch_manifest.yml"]}]}'
 ```
+
+Other useful command overrides on the same task def:
+
+```bash
+# run a saved ETL pipeline (targets write to file/dataset/S3/DB)
+--overrides '{"containerOverrides":[{"name":"datavigil","command":["etl","run","my-pipeline"]}]}'
+
+# schema-gate a landing file before a load
+--overrides '{"containerOverrides":[{"name":"datavigil","command":["gate","/data/landing/customers.csv"]}]}'
+```
+
+Manifest jobs can also hit **S3 sources** (`type: s3` registrations) and set
+`use_ai: true` on audit jobs — the batch task def now carries the LLM env
+vars, and the task role policy grants `s3:*` on your buckets. For DB/S3
+secrets, register sources with `"${ENV_VAR}"` references and pass the real
+values through the task def `secrets`/`environment` — the secret never lands
+in `/data/state.json`.
 
 ## 10. Teardown — remove everything
 

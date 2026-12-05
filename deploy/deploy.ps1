@@ -50,6 +50,8 @@ param(
   [string]$AlbTargetGroupArn = '',          # optional — attach behind an ALB
   [string]$LlmProvider      = 'bedrock',
   [string]$LlmModel         = 'us.amazon.nova-pro-v1:0',
+  [string]$ApiKey           = '',            # require X-API-Key on /api/* (plain env)
+  [string]$ApiKeySecretArn  = '',            # same via Secrets Manager (preferred)
 
   # batch options
   [string]$ManifestPath     = '/data/batch/manifest.yml',
@@ -138,7 +140,14 @@ $vars = @{
 
 function Register-TaskDef([string]$template) {
   $obj = Render-Template "$root\deploy\ecs\$template" $vars
-  if (-not $EfsId) { $obj.volumes = @(); $obj.containerDefinitions[0].mountPoints = @() }
+  $cont = $obj.containerDefinitions[0]
+  if (-not $EfsId) { $obj.volumes = @(); $cont.mountPoints = @() }
+  if ($ApiKey) {
+    $cont.environment += @{ name = 'DATAVIGIL_API_KEY'; value = $ApiKey }
+  }
+  if ($ApiKeySecretArn) {
+    $cont.secrets += @{ name = 'DATAVIGIL_API_KEY'; valueFrom = $ApiKeySecretArn }
+  }
   $obj.cpu = "$Cpu"; $obj.memory = "$Memory"
   $tmp = [IO.Path]::GetTempFileName() + '.json'
   ($obj | ConvertTo-Json -Depth 20) | Set-Content $tmp

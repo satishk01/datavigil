@@ -29,6 +29,20 @@
       "Resource": "arn:aws:secretsmanager:*:*:secret:*"
     },
     {
+      "Sid": "S3SourcesAndTargets",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:ListBucket",
+        "s3:GetBucketLocation"
+      ],
+      "Resource": [
+        "arn:aws:s3:::*",
+        "arn:aws:s3:::*/*"
+      ]
+    },
+    {
       "Sid": "EfsState",
       "Effect": "Allow",
       "Action": [

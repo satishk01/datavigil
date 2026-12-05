@@ -1,5 +1,8 @@
 # Example DataVigil batch manifest — copy to /data/batch/manifest.yml on the
 # EFS share (or anywhere inside the container) and point the batch task at it.
+# `source:`/`target_source:` accept any registered source: file, s3, copybook
+# or a DB dialect. Audit jobs may set `use_ai: true` (needs the LLM env vars
+# that the batch task def carries).
 name: nightly-etl-validation
 parallelism: 4
 fail_fast: false

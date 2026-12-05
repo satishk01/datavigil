@@ -8,6 +8,8 @@
 #   ASSIGN_PUBLIC_IP=ENABLED|DISABLED   LLM_PROVIDER=bedrock  LLM_MODEL=...
 #   MANIFEST_PATH=/data/batch/manifest.yml   SCHEDULE="cron(0 2 * * ? *)"
 #   SCHEDULER_ROLE_ARN=...   SKIP_BUILD=1
+#   API_KEY=...                            DATAVIGIL_API_KEY as plain env
+#   API_KEY_SECRET_ARN=arn:aws:secretsmanager:...   same, via Secrets Manager
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -25,6 +27,8 @@ ASSIGN_PUBLIC_IP="${ASSIGN_PUBLIC_IP:-ENABLED}"
 DESIRED="${DESIRED:-1}"
 ALB_TG_ARN="${ALB_TG_ARN:-}"
 EFS_ID="${EFS_ID:-}"
+API_KEY="${API_KEY:-}"
+API_KEY_SECRET_ARN="${API_KEY_SECRET_ARN:-}"
 
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 REPO="$ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/$PROJECT"
@@ -71,11 +75,16 @@ register_td() { # $1 = template file
   render "$ROOT/deploy/ecs/$1" \
     | python3 -c 'import json,sys
 d=json.load(sys.stdin)
-efs,cpu,mem=sys.argv[1:4]
+efs,cpu,mem,api_key,api_key_secret=sys.argv[1:6]
 d["cpu"]=cpu; d["memory"]=mem
+c=d["containerDefinitions"][0]
 if not efs:
-    d["volumes"]=[]; d["containerDefinitions"][0]["mountPoints"]=[]
-json.dump(d,sys.stdout)' "$EFS_ID" "$CPU" "$MEMORY" >"$tmp"
+    d["volumes"]=[]; c["mountPoints"]=[]
+if api_key:
+    c["environment"].append({"name":"DATAVIGIL_API_KEY","value":api_key})
+if api_key_secret:
+    c.setdefault("secrets",[]).append({"name":"DATAVIGIL_API_KEY","valueFrom":api_key_secret})
+json.dump(d,sys.stdout)' "$EFS_ID" "$CPU" "$MEMORY" "$API_KEY" "$API_KEY_SECRET_ARN" >"$tmp"
   aws ecs register-task-definition --cli-input-json "file://$tmp" --region "$REGION" \
     --query 'taskDefinition.taskDefinitionArn' --output text
   rm -f "$tmp"

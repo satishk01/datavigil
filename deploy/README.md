@@ -42,9 +42,10 @@ docker run --rm datavigil batch /app/samples/batch_manifest.yml
 | **Service** | `datavigil serve` — dashboard + REST API on :8000 | always-on Fargate service behind an **NLB** (`deploy-nlb.sh`) or an ALB (`deploy.sh`) |
 | **Batch** | `datavigil batch /data/batch/manifest.yml` | EventBridge Scheduler → ECS RunTask, or manual `aws ecs run-task` |
 
-State (registered sources, rulesets, **mappings**, **schema baselines**, run
-history, reports, uploads) lives in `DATAVIGIL_HOME=/data`. Mount an **EFS
-filesystem** there or state is lost when a task stops. The task defs mount EFS
+State (registered sources, rulesets, **mappings**, **ETL pipelines**,
+**schema baselines**, **ETL run-monitor logs**, run history, reports,
+uploads) lives in `DATAVIGIL_HOME=/data`. Mount an **EFS filesystem** there
+or state is lost when a task stops. The task defs mount EFS
 automatically when `-EfsId` / `EFS_ID` is provided.
 
 ## Prereqs
@@ -96,6 +97,10 @@ The policy grants — remove the statements you don't need:
     { "Sid": "Secrets",     "Effect": "Allow",
       "Action": "secretsmanager:GetSecretValue",
       "Resource": "arn:aws:secretsmanager:*:*:secret:*" },
+    { "Sid": "S3",          "Effect": "Allow",
+      "Action": ["s3:GetObject","s3:PutObject","s3:ListBucket",
+                 "s3:GetBucketLocation"],
+      "Resource": ["arn:aws:s3:::*","arn:aws:s3:::*/*"] },
     { "Sid": "EfsWrite",    "Effect": "Allow",
       "Action": ["elasticfilesystem:ClientMount","elasticfilesystem:ClientWrite"],
       "Resource": "*" }
@@ -188,6 +193,16 @@ task-def revision, and updates the service in place.
 - LLM: default task env sets `DATAVIGIL_LLM_PROVIDER=bedrock` — enable the
   model in Bedrock and keep `bedrock:InvokeModel` on the task role. Or set
   `DATAVIGIL_LLM_PROVIDER=none` in the task def to disable AI features.
+- API key: set `DATAVIGIL_API_KEY` to require an `X-API-Key` header on every
+  `/api/*` call (health stays open). Pass `-ApiKeySecretArn` / `API_KEY` /
+  `API_KEY_SECRET_ARN` to the deploy scripts; prefer a Secrets Manager ARN
+  so the key isn't visible in the task definition.
+- S3 sources / ETL S3 targets: register type `s3` (`s3://bucket/prefix` or
+  bucket+prefix). The bundled task policy grants `s3:*` on all buckets —
+  scope the `S3SourcesAndTargets` statement to your bucket ARNs if needed.
+- DB/S3 credentials: register sources with `"${ENV_VAR}"` references and
+  inject the values via the task def `secrets`/`environment` — secrets are
+  resolved at connect time and never written to `/data/state.json`.
 
 ## 4 — Batch mode
 
@@ -208,6 +223,16 @@ aws scheduler create-schedule --cli-input-json file://deploy/eventbridge/schedul
 Batch exit code: the task exits non-zero when any job fails — visible in the
 stopped-task status and CloudWatch logs; wire alarms on that.
 
+Notes:
+
+- Manifest audit jobs accept `use_ai: true` — the batch task def carries the
+  `DATAVIGIL_LLM_*` env vars so this works when `LLM_PROVIDER` isn't `none`.
+- To run a saved **ETL pipeline** instead of a manifest, override the
+  container command: `"command": ["etl","run","my-pipeline"]`. Run-monitor
+  logs land in `/data/etl/runs/` on EFS.
+- Job `source:`/`target_source:` may be any registered source — `file`,
+  `s3`, `copybook`, or a DB dialect.
+
 ## 5 — Reports to S3 (optional)
 
 Reports land in `/data/reports` on EFS. To also push to S3, give the task role
@@ -221,7 +246,7 @@ AWS Backup instead.)
 
 ## Notes
 
-- The Dockerfile builds with extras `postgres,mysql,aurora,bedrock,mcp,reports,snowflake`.
+- The Dockerfile builds with extras `postgres,mysql,aurora,s3,bedrock,mcp,reports,snowflake`.
   SQL Server/Oracle drivers need OS packages (`unixodbc-dev`) — see the
   Dockerfile comment before enabling them.
 - `aurora` IAM auth works on Fargate as long as the task SG can reach the

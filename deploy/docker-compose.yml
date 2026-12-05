@@ -14,13 +14,22 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - datavigil-state:/data        # persists sources/rules/mappings between runs
+      - datavigil-state:/data        # persists sources/rules/mappings/ETL runs between runs
+      # - ~/.aws:/home/datavigil/.aws:ro   # AWS profile chain for S3/Bedrock (UID 10001)
     environment:
       # uncomment + fill to enable AI features inside the container
       # DATAVIGIL_LLM_PROVIDER: bedrock
       # DATAVIGIL_LLM_MODEL: us.amazon.nova-pro-v1:0
       # DATAVIGIL_LLM_REGION: us-east-1
       DATAVIGIL_LLM_PROVIDER: none
+      # require an X-API-Key header on every /api/* call except /api/health
+      # DATAVIGIL_API_KEY: change-me
+      # AWS credentials for S3 sources / ETL S3 targets / Bedrock.
+      # Prefer mounting ~/.aws (below) over pasting keys here.
+      # AWS_ACCESS_KEY_ID: ...
+      # AWS_SECRET_ACCESS_KEY: ...
+      # AWS_SESSION_TOKEN: ...
+      # AWS_REGION: us-east-1
     restart: unless-stopped
 
 volumes:

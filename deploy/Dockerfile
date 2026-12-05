@@ -14,6 +14,7 @@
 # EXTRAS build-arg selects pyproject extras. The default deliberately skips
 # `sqlserver`/`oracle` — pyodbc needs the unixODBC system driver; add
 # `apt-get install -y unixodbc-dev` below if you need them.
+# `s3` (boto3) is included so S3 sources / ETL S3 targets work out of the box.
 FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -28,12 +29,13 @@ COPY datavigil ./datavigil
 # container with zero setup; remove this line for a production image
 COPY samples ./samples
 
-ARG EXTRAS="postgres,mysql,aurora,bedrock,mcp,reports,snowflake"
+ARG EXTRAS="postgres,mysql,aurora,s3,bedrock,mcp,reports,snowflake"
 RUN pip install --upgrade pip \
  && pip install ".[${EXTRAS}]"
 
-# app state (sources, rulesets, mappings, schema baselines, run history,
-# reports, uploads) lives in DATAVIGIL_HOME — mount EFS or a volume here
+# app state (sources, rulesets, mappings, schema baselines, ETL pipelines,
+# ETL run-monitor logs, run history, reports, uploads) lives in
+# DATAVIGIL_HOME — mount EFS or a volume here
 RUN useradd -r -u 10001 datavigil && mkdir -p /data && chown datavigil /data
 VOLUME ["/data"]
 USER datavigil

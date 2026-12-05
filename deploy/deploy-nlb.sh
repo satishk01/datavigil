@@ -15,6 +15,8 @@
 #                                          without a NAT gateway
 #   EFS_ID=fs-xxxx                         persist /data state (optional)
 #   LLM_PROVIDER=bedrock  LLM_MODEL=us.amazon.nova-pro-v1:0
+#   API_KEY=...                            require X-API-Key on /api/*
+#   API_KEY_SECRET_ARN=arn:aws:secretsmanager:...   same, via Secrets Manager
 #   EXECUTION_ROLE_ARN / TASK_ROLE_ARN     default: ecsTaskExecutionRole and
 #                                          datavigil-task in this account
 #   SKIP_BUILD=1                           reuse existing ECR image
@@ -34,6 +36,8 @@ REGION="${REGION:-$(aws configure get region)}"
 ALLOWED_CIDR="${ALLOWED_CIDR:-0.0.0.0/0}"
 ASSIGN_PUBLIC_IP="${ASSIGN_PUBLIC_IP:-ENABLED}"
 EFS_ID="${EFS_ID:-}"
+API_KEY="${API_KEY:-}"
+API_KEY_SECRET_ARN="${API_KEY_SECRET_ARN:-}"
 LOG_GROUP="${LOG_GROUP:-/ecs/datavigil}"
 LLM_PROVIDER="${LLM_PROVIDER:-bedrock}"
 LLM_MODEL="${LLM_MODEL:-us.amazon.nova-pro-v1:0}"
@@ -140,12 +144,18 @@ TMP_TD="$(mktemp --suffix=.json)"
 render "$ROOT/deploy/ecs/taskdef.service.json" \
   | "$PYBIN" -c 'import json, sys
 d = json.load(sys.stdin)
-efs, cpu, mem = sys.argv[1:4]
+efs, cpu, mem, api_key, api_key_secret = sys.argv[1:6]
 d["cpu"], d["memory"] = cpu, mem
+c = d["containerDefinitions"][0]
 if not efs:
     d["volumes"] = []
-    d["containerDefinitions"][0]["mountPoints"] = []
-json.dump(d, sys.stdout)' "$EFS_ID" "$CPU" "$MEMORY" >"$TMP_TD"
+    c["mountPoints"] = []
+if api_key:
+    c["environment"].append({"name": "DATAVIGIL_API_KEY", "value": api_key})
+if api_key_secret:
+    c.setdefault("secrets", []).append(
+        {"name": "DATAVIGIL_API_KEY", "valueFrom": api_key_secret})
+json.dump(d, sys.stdout)' "$EFS_ID" "$CPU" "$MEMORY" "$API_KEY" "$API_KEY_SECRET_ARN" >"$TMP_TD"
 TD_ARN="$(aws ecs register-task-definition --cli-input-json "file://$TMP_TD" \
   --region "$REGION" --query 'taskDefinition.taskDefinitionArn' --output text)"
 rm -f "$TMP_TD"; echo "    $TD_ARN"
