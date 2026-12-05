@@ -31,6 +31,18 @@ class Connector(abc.ABC):
         """Best-effort total row count; None if unknown without a full load."""
         return None
 
+    def save(self, dataset: str, df: pd.DataFrame,
+             mode: str = "append", keys: Optional[list] = None):
+        """Write a DataFrame to a dataset (ETL target).
+
+        mode: 'append' (insert) | 'replace' (truncate+load) | 'fail'
+              | 'upsert' (update matching `keys`, insert the rest).
+        Returns rows written, or for upsert a dict with
+        rows/inserted/updated. Connectors that can't write raise
+        NotImplementedError."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support writes")
+
     def close(self) -> None:  # pragma: no cover - optional
         pass
 

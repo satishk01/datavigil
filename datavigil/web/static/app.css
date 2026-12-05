@@ -184,3 +184,104 @@ tr:hover td { background: var(--surface-2); }
 .modal-card h3 { margin: 0 0 6px; }
 .mfield { display: block; margin-top: 12px; font-size: 13px; color: var(--text-secondary); }
 .mfield input, .mfield select { margin-top: 4px; }
+
+/* ---------- ETL designer ---------- */
+#etl-canvas {
+  position: relative; height: 460px; overflow: auto;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); margin: 10px 0;
+}
+#etl-edges { position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; }
+#etl-edges path { stroke: var(--text-muted); stroke-width: 1.5; fill: none;
+  pointer-events: stroke; cursor: pointer; }
+#etl-edges path:hover { stroke: var(--critical); stroke-width: 2.5; }
+.etl-node {
+  position: absolute; min-width: 130px; padding: 6px 8px;
+  border: 1.5px solid var(--border); border-radius: 8px;
+  background: var(--surface-1); color: var(--text-primary);
+  cursor: grab; user-select: none;
+  box-shadow: var(--shadow);
+}
+.etl-node.sel { border-color: var(--accent); }
+.etl-node.connect-src { border-color: var(--good); }
+.etl-node .n-name { font-weight: 600; font-size: 13px; }
+.etl-node .n-type { font-size: 11px; color: var(--text-muted); }
+.etl-node .n-ops { margin-top: 4px; display: flex; gap: 6px; }
+.etl-node .n-ops span { cursor: pointer; font-size: 12px;
+  color: var(--text-secondary); }
+.etl-node .n-ops span:hover { color: var(--critical); }
+.etl-pal { padding: 4px 10px; border: 1px solid var(--border);
+  border-radius: 14px; cursor: grab; font-size: 12px;
+  background: var(--surface-1); color: var(--text-primary); }
+.etl-pal:hover { border-color: var(--accent); }
+#etl-canvas.drop-ok { outline: 2px dashed var(--accent); outline-offset: -2px; }
+.etl-port { position: absolute; width: 11px; height: 11px; border-radius: 50%;
+  border: 1.5px solid var(--border); background: var(--surface-1);
+  cursor: crosshair; z-index: 2; }
+.etl-port.in  { left: -6px; }
+.etl-port.out { right: -6px; border-color: var(--accent); }
+.etl-port:hover, .etl-port.hot { background: var(--accent);
+  transform: scale(1.25); }
+.etl-port .plabel { position: absolute; top: -2px; font-size: 9px;
+  opacity: .7; white-space: nowrap; pointer-events: none; }
+.etl-port.in  .plabel { left: 14px; }
+.etl-port.out .plabel { right: 14px; }
+#etl-edges path.wire-tmp { stroke: var(--accent);
+  stroke-dasharray: 4 3; pointer-events: none; }
+/* per-component property forms */
+#etl-p-form .etl-f { margin-bottom: 8px; }
+#etl-p-form label.tiny { display: block; margin-bottom: 2px;
+  color: var(--text-secondary); }
+#etl-p-form input[type="text"], #etl-p-form input:not([type]),
+#etl-p-form input[type="number"], #etl-p-form select {
+  width: 100%; padding: 4px 6px; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--surface-1);
+  color: var(--text-primary); font-size: 12px; }
+#etl-p-form .etl-rows { width: 100%; border-collapse: collapse;
+  margin: 2px 0 4px; }
+#etl-p-form .etl-rows th { font-size: 10px; text-align: left;
+  color: var(--text-muted); font-weight: 500; padding: 0 2px; }
+#etl-p-form .etl-rows td { padding: 1px 2px; }
+#etl-p-form .etl-rows input, #etl-p-form .etl-rows select {
+  width: 100%; padding: 3px 5px; border: 1px solid var(--border);
+  border-radius: 5px; background: var(--surface-1);
+  color: var(--text-primary); font-size: 12px; }
+.etl-row-del { cursor: pointer; color: var(--text-muted); font-size: 12px; }
+.etl-row-del:hover { color: var(--critical); }
+.etl-req { color: var(--critical); }
+.etl-row-add { font-size: 11px; padding: 2px 8px; margin-top: 2px; }
+.etl-chk { display: flex; align-items: center; gap: 6px; }
+.etl-chk input { width: auto; }
+
+/* connections tab */
+.conn-layout { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+.conn-forms { flex: 0 0 380px; min-width: 320px; }
+.conn-forms .field { margin-bottom: 12px; }
+.conn-list { flex: 1 1 480px; min-width: 380px; }
+.conn-list h3 { margin-top: 0; }
+.btn.tiny { padding: 2px 8px; font-size: 11px; }
+
+/* ---- ETL run monitor ---- */
+.run-log{background:var(--panel);border:1px solid var(--border);border-radius:8px;
+  padding:10px 12px;font:12px/1.55 ui-monospace,Consolas,monospace;
+  height:420px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;margin:0}
+.run-log .lg-info{color:var(--fg)}
+.run-log .lg-success{color:#2e9e5b}
+.run-log .lg-warn{color:#c89212}
+.run-log .lg-error{color:#d64545;font-weight:600}
+.run-log .lg-ts{color:var(--muted);margin-right:6px}
+.run-log .lg-node{color:#6a8dff;font-weight:600}
+.status-pill{display:inline-block;padding:1px 9px;border-radius:10px;font-size:11px;
+  font-weight:700;letter-spacing:.4px}
+.status-pill.RUNNING{background:#2b5fd9;color:#fff}
+.status-pill.SUCCESS{background:#2e9e5b;color:#fff}
+.status-pill.FAILED,.status-pill.ERROR{background:#d64545;color:#fff}
+.status-pill.SKIPPED{background:#c89212;color:#fff}
+.live-dot{display:inline-block;width:9px;height:9px;border-radius:50%;
+  background:#2b5fd9;margin-left:6px;vertical-align:middle;
+  animation:pulse 1s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+.run-history-row{cursor:pointer}
+.run-history-row:hover{background:var(--hover,rgba(120,120,120,.12))}
+.run-history-row.active{outline:1px solid #2b5fd9}

@@ -10,11 +10,16 @@
 <header class="topbar">
   <div class="brand"><span class="logo">◆</span> DataVigil</div>
   <nav class="tabs">
+    <button class="tab" data-view="connections">Connections</button>
     <button class="tab active" data-view="profile">Profiling</button>
     <button class="tab" data-view="rules">Rules &amp; Score</button>
     <button class="tab" data-view="anomaly">Anomalies</button>
+    <button class="tab" data-view="dedup">Dedup</button>
     <button class="tab" data-view="reconcile">Reconcile</button>
     <button class="tab" data-view="report">Audit &amp; Report</button>
+    <button class="tab" data-view="govern">Govern</button>
+    <button class="tab" data-view="etl">ETL Design</button>
+    <button class="tab" data-view="etlrun">ETL Run</button>
     <button class="tab" data-view="ask">Ask</button>
   </nav>
   <div class="right">
@@ -33,7 +38,36 @@
         <input type="file" id="file-input" accept=".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.parquet,.pq,.json,.jsonl,.ndjson,.fwf"/>
         <input id="file-options" placeholder='reader options JSON (optional) — e.g. {"sep":"|"}'/>
       </div>
-      <div class="divider">or register a local file / copybook</div>
+      <div class="muted tiny" style="margin-top:4px">Manage saved connections (files, S3, databases, Aurora) in the <b>Connections</b> tab.</div>
+    </div>
+
+    <div class="side-section">
+      <h3>Datasets</h3>
+      <select id="source-select"></select>
+      <select id="dataset-select" size="8" class="dataset-list"></select>
+      <button id="src-remove" class="btn ghost" style="margin-top:6px"
+              title="Remove the selected source and its datasets">Remove source</button>
+    </div>
+  </aside>
+
+  <main class="content">
+    <div id="empty-state" class="empty">
+      <h2>Select or upload a dataset to begin</h2>
+      <p>DataVigil profiles your data, suggests quality rules, scores each run, and
+         flags anomalies — all running locally.</p>
+    </div>
+
+    <!-- CONNECTIONS VIEW -->
+    <section id="view-connections" class="view hidden">
+      <div class="view-head">
+        <h2>Connections</h2>
+      </div>
+      <p class="muted">Store connection configurations once and reuse them everywhere —
+        profiling, reconciliation, audits, and the ETL designer's
+        <b>Source</b>, <b>Lookup</b> and <b>Target</b> nodes all pick from this list.</p>
+      <div class="conn-layout">
+        <div class="conn-forms">
+      <div class="divider">Local file / copybook</div>
       <div class="field">
         <input id="fs-name" placeholder="source name (e.g. landing)"/>
         <input id="fs-path" placeholder="file or folder path — e.g. samples/custcopy.dat"/>
@@ -41,7 +75,7 @@
         <input id="fs-copybook" placeholder="copybook file (IMS/COBOL only)"/>
         <button id="fs-connect" class="btn">Register file source</button>
       </div>
-      <div class="divider">or connect a database</div>
+      <div class="divider">Database</div>
       <div class="field">
         <input id="db-name" placeholder="source name (e.g. warehouse)"/>
         <select id="db-dialect">
@@ -68,7 +102,24 @@
         <input id="db-region" placeholder="AWS region (e.g. us-east-1)" class="hidden"/>
         <button id="db-connect" class="btn">Connect</button>
       </div>
-      <div class="divider">or Aurora via MCP (AWS Data API / pgwire)</div>
+      <div class="divider">S3 (objects as datasets)</div>
+      <div class="field">
+        <input id="s3-name" placeholder="source name (e.g. lake)"/>
+        <input id="s3-bucket" placeholder="bucket or s3://bucket/prefix"/>
+        <div class="row">
+          <input id="s3-prefix" placeholder="prefix (optional)"/>
+          <input id="s3-region" placeholder="region" style="max-width:110px"/>
+        </div>
+        <input id="s3-endpoint" placeholder="endpoint URL (optional — MinIO/LocalStack)"/>
+        <div class="row">
+          <input id="s3-access" placeholder="access key (optional)"/>
+          <input id="s3-secret" type="password" placeholder="secret key (optional)"/>
+        </div>
+        <input id="s3-options" placeholder='reader options JSON — e.g. {"sep":"|"}'/>
+        <button id="s3-connect" class="btn">Register S3 source</button>
+        <div class="muted tiny">Keys may be &#36;{ENV_VAR} references; without keys the standard AWS credential chain is used.</div>
+      </div>
+      <div class="divider">Aurora via MCP (AWS Data API / pgwire)</div>
       <div class="field">
         <input id="mcp-name" placeholder="source name (e.g. aurora-mcp)"/>
         <select id="mcp-method">
@@ -86,23 +137,14 @@
         <button id="mcp-connect" class="btn">Connect via AWS (MCP)</button>
         <div id="mcp-note" class="muted tiny hidden">Not installed here: needs the 'mcp' package plus 'uv' (uvx) or 'pip install awslabs.postgres-mcp-server'.</div>
       </div>
-    </div>
 
-    <div class="side-section">
-      <h3>Datasets</h3>
-      <select id="source-select"></select>
-      <select id="dataset-select" size="8" class="dataset-list"></select>
-      <button id="src-remove" class="btn ghost" style="margin-top:6px"
-              title="Remove the selected source and its datasets">Remove source</button>
-    </div>
-  </aside>
-
-  <main class="content">
-    <div id="empty-state" class="empty">
-      <h2>Select or upload a dataset to begin</h2>
-      <p>DataVigil profiles your data, suggests quality rules, scores each run, and
-         flags anomalies — all running locally.</p>
-    </div>
+        </div>
+        <div class="conn-list">
+          <h3>Stored connections</h3>
+          <div id="conn-table" class="table-wrap"></div>
+        </div>
+      </div>
+    </section>
 
     <!-- PROFILE VIEW -->
     <section id="view-profile" class="view hidden">
@@ -151,6 +193,59 @@
       </div>
       <div id="anomaly-summary" class="cards"></div>
       <div id="anomaly-table" class="table-wrap"></div>
+    </section>
+
+    <!-- DEDUP VIEW -->
+    <section id="view-dedup" class="view hidden">
+      <div class="view-head">
+        <h2>Semantic de-duplication</h2>
+        <button id="btn-dedup" class="btn">Find duplicates</button>
+      </div>
+      <p class="muted">Finds records that <i>mean</i> the same thing even when
+        the text differs — abbreviations/synonyms
+        (<span class="mono">St ≈ Street</span>, <span class="mono">4X4 ≈ 4WD</span>,
+        <span class="mono">Apt ≈ Apartment</span>, <span class="mono">Inc ≈ Incorporated</span>),
+        case/punctuation variants, and small typos. Matching all columns is
+        record-level dedup; pick one column for value-level dedup
+        (e.g. address cleansing). Clusters labelled
+        <span class="pill pill-info">exact</span> are byte-identical repeats;
+        <span class="pill pill-warn">semantic</span> differ in raw form.</p>
+      <div class="row" style="gap:14px;flex-wrap:wrap">
+        <div class="field" style="flex:1;min-width:260px">
+          <label>Columns to match (comma separated — blank = all)</label>
+          <input id="dd-columns" placeholder="e.g. name,address,city"/>
+        </div>
+        <div class="field"><label>Match threshold (0–1)</label>
+          <input id="dd-threshold" type="number" min="0.5" max="1" step="0.01" value="0.85" style="max-width:110px"/>
+        </div>
+        <div class="field" style="min-width:220px"><label>Dictionaries (blank = all)</label>
+          <input id="dd-domains" placeholder="generic,address,business,auto"/>
+        </div>
+      </div>
+      <div class="field"><label>Custom synonyms — this run only (JSON, optional)</label>
+        <textarea id="dd-synonyms" rows="2" class="mono"
+          placeholder='{"4x4":"4wd","tundra":"pickup","four wheel drive":"4wd"}'></textarea>
+      </div>
+      <label class="chk"><input type="checkbox" id="dd-builtin" checked/>
+        use built-in dictionary (addresses, business suffixes, units)</label>
+      <div id="dd-summary" class="cards"></div>
+      <div id="dd-table" class="table-wrap"></div>
+
+      <div class="view-head" style="margin-top:20px">
+        <h3>Shared synonym dictionary</h3>
+      </div>
+      <p class="muted tiny">Saved on the server — applies to every dedup run
+        and every <span class="mono">semantic_unique</span> rule. Use it for
+        domain vocabulary (product nicknames, org abbreviations, local terms).
+        The per-run JSON above overrides it.</p>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <div class="field" style="max-width:200px"><label>alias</label>
+          <input id="syn-alias" placeholder="e.g. nyc"/></div>
+        <div class="field" style="max-width:260px"><label>canonical</label>
+          <input id="syn-canon" placeholder="e.g. new york city"/></div>
+        <button id="btn-syn-add" class="btn ghost">Add / update</button>
+      </div>
+      <div id="syn-table" class="table-wrap"></div>
     </section>
 
     <!-- RECONCILE VIEW -->
@@ -242,6 +337,156 @@
         </div>
         <div id="schema-summary" class="cards"></div>
         <div id="schema-tables" class="table-wrap"></div>
+      </div>
+    </section>
+
+    <!-- GOVERN VIEW -->
+    <section id="view-govern" class="view hidden">
+      <div class="view-head">
+        <h2>Data catalog &amp; governance</h2>
+        <button id="btn-gov-refresh" class="btn ghost">Refresh</button>
+      </div>
+      <p class="muted">The catalog inventories every registered dataset with
+        stewardship metadata; sensitivity classification scans values and
+        column names for PII, financial and credential columns.
+        <span class="pill pill-crit">restricted</span>
+        <span class="pill pill-warn">confidential</span>
+        <span class="pill pill-info">internal</span></p>
+      <div id="gov-catalog" class="table-wrap"></div>
+
+      <div class="view-head" style="margin-top:20px">
+        <h3>Selected dataset stewardship</h3>
+        <button id="btn-gov-classify" class="btn ghost">Classify selected dataset</button>
+      </div>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <div class="field" style="max-width:180px"><label>owner</label>
+          <input id="gov-owner"/></div>
+        <div class="field" style="max-width:180px"><label>steward</label>
+          <input id="gov-steward"/></div>
+        <div class="field" style="max-width:110px"><label>tier</label>
+          <select id="gov-tier"><option value="">—</option>
+            <option>bronze</option><option>silver</option><option>gold</option>
+          </select></div>
+        <div class="field" style="max-width:220px"><label>tags (csv)</label>
+          <input id="gov-tags"/></div>
+        <div class="field" style="flex:1;min-width:240px"><label>description</label>
+          <input id="gov-desc"/></div>
+        <button id="btn-gov-save" class="btn">Save</button>
+      </div>
+      <div id="gov-columns" class="table-wrap"></div>
+
+      <div class="view-head" style="margin-top:20px">
+        <h3>Lineage</h3>
+      </div>
+      <p class="muted tiny">Edges record where data flows
+        (<span class="mono">source.dataset -&gt; source.dataset</span>) and the
+        job that moves it. Reconcile mappings become edges automatically.
+        Impact = everything downstream of a node, with sensitivity.</p>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <div class="field" style="max-width:220px"><label>upstream node</label>
+          <input id="lin-up" placeholder="crm.customers"/></div>
+        <div class="field" style="max-width:220px"><label>downstream node</label>
+          <input id="lin-down" placeholder="dw.dim_customers"/></div>
+        <div class="field" style="max-width:180px"><label>job</label>
+          <input id="lin-job" placeholder="etl-job-name"/></div>
+        <button id="btn-lin-add" class="btn ghost">Add edge</button>
+        <div class="field" style="max-width:220px"><label>impact of</label>
+          <input id="lin-impact-node" placeholder="crm.customers"/></div>
+        <button id="btn-lin-impact" class="btn ghost">Impact</button>
+      </div>
+      <div id="lin-table" class="table-wrap"></div>
+      <div id="lin-impact" class="table-wrap"></div>
+
+      <div class="view-head" style="margin-top:20px">
+        <h3>Business glossary</h3>
+      </div>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <div class="field" style="max-width:200px"><label>term</label>
+          <input id="gl-name" placeholder="Net Revenue"/></div>
+        <div class="field" style="flex:1;min-width:240px"><label>definition</label>
+          <input id="gl-def"/></div>
+        <div class="field" style="max-width:180px"><label>owner</label>
+          <input id="gl-owner"/></div>
+        <div class="field" style="max-width:260px"><label>columns (csv)</label>
+          <input id="gl-cols" placeholder="src.ds.col, …"/></div>
+        <button id="btn-gl-add" class="btn ghost">Add / update</button>
+      </div>
+      <div id="gl-table" class="table-wrap"></div>
+    </section>
+
+    <!-- ETL VIEW -->
+    <section id="view-etl" class="view hidden">
+      <div class="view-head">
+        <h2>ETL designer</h2>
+        <div>
+          <button id="btn-etl-validate" class="btn ghost">Validate</button>
+          <button id="btn-etl-preview" class="btn ghost">Preview</button>
+          <button id="btn-etl-run" class="btn ghost" title="Execute the pipeline and write to its targets">Run</button>
+          <button id="btn-etl-pseudo" class="btn ghost">Pseudocode</button>
+          <button id="btn-etl-clear" class="btn ghost">Clear</button>
+          <button id="btn-etl-import" class="btn ghost" title="import a pipeline JSON file">Import</button>
+          <input type="file" id="etl-import-file" accept=".json,application/json" style="display:none"/>
+          <button id="btn-etl-save" class="btn">Save</button>
+        </div>
+      </div>
+      <p class="muted tiny"><b>Drag</b> a component from the palette onto the
+        canvas (or click it). Drag nodes to move them.
+        <b>Drag a wire</b> from a node's right-hand <b>output port</b> dot to
+        another node's left-hand <b>input port</b> dot to connect them —
+        joiner shows <b>M</b>aster/<b>D</b>etail inputs, router shows one
+        output dot per group + <b>default</b>. Click an edge to delete it.
+        Select a node to edit its config — then <b>Validate</b> to prove
+        the logic on a data sample before export.</p>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <div class="field" style="max-width:220px"><label>pipeline name</label>
+          <input id="etl-name" placeholder="orders_etl"/></div>
+        <div class="field" style="max-width:220px"><label>load saved</label>
+          <div class="row" style="gap:6px">
+            <select id="etl-load"><option value="">—</option></select>
+            <button id="btn-etl-del" class="btn ghost" title="delete saved pipeline">✕</button>
+          </div></div>
+        <div class="field"><label>validation sample (rows)</label>
+          <input id="etl-sample" type="number" value="500" style="max-width:90px"/></div>
+      </div>
+      <div id="etl-palette" class="row" style="gap:6px;flex-wrap:wrap;margin:8px 0"></div>
+      <div id="etl-canvas">
+        <svg id="etl-edges"></svg>
+      </div>
+      <div id="etl-props" class="table-wrap"></div>
+      <div id="etl-results" class="table-wrap"></div>
+    </section>
+
+    <!-- ETL RUN MONITOR VIEW -->
+    <section id="view-etlrun" class="view hidden">
+      <div class="view-head">
+        <h2>ETL run monitor</h2>
+        <div>
+          <button id="btn-run-refresh" class="btn ghost">Refresh history</button>
+          <button id="btn-run-export" class="btn ghost" disabled>Export log</button>
+          <button id="btn-run-start" class="btn" disabled>Start run</button>
+        </div>
+      </div>
+      <p class="muted tiny">Execute a saved pipeline like an Informatica
+        session: live per-node logs show exactly what is happening, row
+        counts in/out, timing, load types and the precise failure if a
+        node errors. Logs persist to disk and can be exported.</p>
+      <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+        <div class="field" style="min-width:260px"><label>pipeline</label>
+          <select id="run-pipeline"><option value="">—</option></select></div>
+        <div id="run-status-line" class="muted tiny" style="padding-bottom:8px"></div>
+      </div>
+
+      <div id="run-node-summary" class="table-wrap"></div>
+
+      <div class="row" style="gap:14px;align-items:flex-start;flex-wrap:wrap">
+        <div style="flex:2;min-width:420px">
+          <div class="divider">Session log <span id="run-live-dot" class="live-dot hidden" title="run in progress"></span></div>
+          <pre id="run-log" class="run-log">Select a pipeline and press Start run, or pick a run from the history.</pre>
+        </div>
+        <div style="flex:1;min-width:300px">
+          <div class="divider">Run history</div>
+          <div id="run-history" class="table-wrap"></div>
+        </div>
       </div>
     </section>
 

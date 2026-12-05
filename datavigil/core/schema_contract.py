@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from .models import TableProfile
+from . import jsonstore
 
 SCHEMA_DIR_NAME = "schemas"
 
@@ -62,7 +63,7 @@ def pin_baseline(app_dir: str, dataset_key: str, profile: TableProfile) -> dict:
     }
     contract["dataset"] = dataset_key
     contract["versions"].append(entry)
-    path.write_text(json.dumps(contract, indent=2, default=str))
+    jsonstore.write_json(path, contract)
     return entry
 
 

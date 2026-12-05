@@ -228,6 +228,41 @@ class DatasetMapping:
 
 
 # --------------------------------------------------------------------------
+# Semantic de-duplication models
+# --------------------------------------------------------------------------
+@dataclass
+class DuplicateCluster:
+    """A group of rows whose match columns are semantically equal."""
+    cluster_id: int
+    canonical: Any                        # representative raw value (scalar or {col: val})
+    size: int = 0                         # rows in the cluster
+    distinct_records: int = 0             # distinct raw value combinations
+    exact: bool = True                    # False -> members differ pre-normalization
+    score: float = 1.0                    # weakest matched-pair similarity
+    match_reasons: list[str] = field(default_factory=list)
+    member_rows: list[int] = field(default_factory=list)   # positional row indices
+    members: list[dict] = field(default_factory=list)      # [{row, value}] display-capped
+
+
+@dataclass
+class DedupResult:
+    dataset: str
+    columns: list[str] = field(default_factory=list)
+    threshold: float = 0.85
+    rows_evaluated: int = 0
+    distinct_records: int = 0
+    candidate_pairs: int = 0
+    cluster_count: int = 0                # duplicate clusters (size >= 2)
+    semantic_clusters: int = 0            # clusters with >1 distinct raw record
+    duplicate_rows: int = 0               # rows belonging to a duplicate cluster
+    duplicate_row_pct: float = 0.0
+    pairs_truncated: bool = False         # pair search hit the safety cap
+    clusters: list[DuplicateCluster] = field(default_factory=list)
+    generated_at: str = field(default_factory=_now)
+    id: str = field(default_factory=_new_id)
+
+
+# --------------------------------------------------------------------------
 # Anomaly models
 # --------------------------------------------------------------------------
 @dataclass

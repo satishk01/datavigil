@@ -8,6 +8,7 @@ seeded-random parts_inventory.csv (2000 rows).
 import csv
 import json
 import random
+import sys
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent
@@ -283,5 +284,194 @@ with open(OUT / "enroll_tgt_bad.csv", "w", newline="") as f:
     w.writerow(["student_id", "course_id"])
     w.writerows([("S1", "M101"), ("S1", "M102"), ("S2", "M101"),
                  ("S9", "M999"), ("S3", "M101")])
+
+# ==========================================================================
+# ETL designer pack — "Retail Sales Mart"
+# Exercises every component: source, dedup, filter, lookup, joiner,
+# expression, router (multi-out), union, aggregator, sorter, sequence,
+# rank, pivot, unpivot, file + table targets.
+# Planted dirt: 1 exact dup, negative qty, zero qty, CANCELLED status,
+# unknown cust_id (lookup miss), unknown sku (join miss).
+# ==========================================================================
+
+# --- dimension: customers (lookup/join reference, has PII for classify) ---
+_ref_cust = [
+    ("C001", "Acme Retail",       "North", "Gold",
+     "ops@acmeretail.example.com"),
+    ("C002", "BestBuy Wholesale", "North", "Silver",
+     "orders@bestbuyw.example.com"),
+    ("C003", "Corner Store",      "South", "Bronze",
+     "cornerstore@example.com"),
+    ("C004", "Delta Mart",        "South", "Gold",
+     "buy@deltamart.example.com"),
+    ("C005", "East Emporium",     "East",  "Silver",
+     "sales@eastemporium.example.com"),
+    ("C006", "Fairway Foods",     "East",  "Bronze",
+     "supply@fairwayfoods.example.com"),
+    ("C007", "Green Grocers",     "West",  "Gold",
+     "it@greengrocers.example.com"),
+    ("C008", "Harbor Hub",        "West",  "Silver",
+     "admin@harborhub.example.com"),
+]
+with open(OUT / "etl_customers_ref.csv", "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["cust_id", "cust_name", "region", "segment", "contact_email"])
+    w.writerows(_ref_cust)
+
+# --- dimension: products (join reference) ---
+_ref_prod = [
+    ("SKU-100", "Wireless Mouse",    "Electronics", 12.00),
+    ("SKU-101", "Keyboard",          "Electronics", 25.00),
+    ("SKU-102", "USB-C Cable",       "Electronics",  4.00),
+    ("SKU-200", "Office Chair",      "Furniture",   80.00),
+    ("SKU-201", "Desk Lamp",         "Furniture",   18.00),
+    ("SKU-300", "Coffee Beans 1kg",  "Grocery",      9.00),
+    ("SKU-301", "Green Tea 20ct",    "Grocery",      3.50),
+    ("SKU-302", "Water Bottle",      "Kitchen",      6.00),
+]
+with open(OUT / "etl_products_ref.csv", "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["sku", "product_name", "category", "unit_cost"])
+    w.writerows(_ref_prod)
+
+# --- fact: raw orders (20 rows, planted dirt marked in comments) ---
+_orders = [
+    ("O-1001", "C001", "SKU-100",  5,  29.99, "2024-08-01", "SHIPPED",   "web"),
+    ("O-1002", "C002", "SKU-200",  2, 149.50, "2024-08-01", "SHIPPED",   "store"),
+    ("O-1003", "C003", "SKU-102", 20,   9.99, "2024-08-02", "SHIPPED",   "web"),
+    ("O-1004", "C004", "SKU-201",  3,  39.99, "2024-08-02", "PENDING",   "store"),
+    ("O-1005", "C001", "SKU-300", 10,  14.99, "2024-08-03", "SHIPPED",   "web"),
+    ("O-1006", "C005", "SKU-101",  4,  59.99, "2024-08-03", "SHIPPED",   "partner"),
+    ("O-1007", "C006", "SKU-302", 25,  11.99, "2024-08-04", "SHIPPED",   "store"),
+    ("O-1008", "C007", "SKU-200",  1, 149.50, "2024-08-04", "SHIPPED",   "web"),
+    # row 9 is an exact duplicate of O-1002 -> dedup drops it
+    ("O-1002", "C002", "SKU-200",  2, 149.50, "2024-08-01", "SHIPPED",   "store"),
+    ("O-1010", "C003", "SKU-100", -2,  29.99, "2024-08-05", "SHIPPED",   "web"),   # negative qty -> router reject
+    ("O-1011", "C004", "SKU-102",  0,   9.99, "2024-08-05", "SHIPPED",   "web"),   # zero qty -> router reject
+    ("O-1012", "C005", "SKU-301",  6,   7.99, "2024-08-06", "CANCELLED", "web"),   # -> filter removes
+    ("O-1013", "C999", "SKU-100",  3,  29.99, "2024-08-06", "SHIPPED",   "web"),   # unknown cust -> lookup miss
+    ("O-1014", "C006", "SKU-999",  2,  19.99, "2024-08-07", "SHIPPED",   "store"), # unknown sku -> join miss
+    ("O-1015", "C007", "SKU-101",  8,  59.99, "2024-08-07", "PENDING",   "web"),
+    ("O-1016", "C008", "SKU-300", 15,  14.99, "2024-08-08", "SHIPPED",   "partner"),
+    ("O-1017", "C001", "SKU-102", 50,   9.99, "2024-08-08", "SHIPPED",   "web"),
+    ("O-1018", "C003", "SKU-201",  2,  39.99, "2024-08-09", "SHIPPED",   "store"),
+    ("O-1019", "C004", "SKU-302", 30,  11.99, "2024-08-09", "PENDING",   "web"),
+    ("O-1020", "C008", "SKU-200",  4, 149.50, "2024-08-10", "SHIPPED",   "store"),
+]
+with open(OUT / "etl_orders_raw.csv", "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["order_id", "cust_id", "sku", "qty", "unit_price",
+                "order_date", "status", "channel"])
+    w.writerows(_orders)
+
+# --- fact: returns (second input for union / joiner M:N demos) ---
+_returns = [
+    ("R-501", "O-1002", "SKU-200", 1, "damaged"),
+    ("R-502", "O-1005", "SKU-300", 2, "wrong item"),
+    ("R-503", "O-1007", "SKU-302", 5, "defective"),
+    ("R-504", "O-1016", "SKU-300", 1, "changed mind"),
+    ("R-505", "O-1020", "SKU-200", 1, "arrived late"),
+]
+with open(OUT / "etl_returns.csv", "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["return_id", "order_id", "sku", "qty", "reason"])
+    w.writerows(_returns)
+
+# --- wide daily sales (unpivot source; also mirrors pivot output shape) ---
+_wide = [
+    ("2024-08-01", 149.95, 299.00,    0.00),
+    ("2024-08-02", 199.80, 119.97,    0.00),
+    ("2024-08-03", 389.86,   0.00,  239.96),
+    ("2024-08-04", 149.50, 299.75,    0.00),
+    ("2024-08-05",   0.00,   0.00,    0.00),
+    ("2024-08-06",  89.97,   0.00,    0.00),
+    ("2024-08-07", 479.92,  39.98,    0.00),
+    ("2024-08-08", 499.50,   0.00,  224.85),
+    ("2024-08-09", 359.70,  79.98,    0.00),
+    ("2024-08-10",   0.00, 598.00,    0.00),
+]
+with open(OUT / "etl_wide_sales.csv", "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["sales_date", "web", "store", "partner"])
+    w.writerows(_wide)
+
+# --- optional: seed samples/etl_demo.db (sqlite) so the ETL/RDS flow can be
+# tested locally with zero external infra. Mirrors etl_demo_setup.sql.
+#   python samples/generate_samples.py --sqlite
+if "--sqlite" in sys.argv:
+    import sqlite3
+    db = OUT / "etl_demo.db"
+    if db.exists():
+        db.unlink()
+    con = sqlite3.connect(db)
+    def _load(table, csvfile):
+        with open(OUT / csvfile, newline="") as fh:
+            rows = list(csv.reader(fh))
+        cols = rows[0]
+        con.execute("DROP TABLE IF EXISTS " + table)
+        con.execute("CREATE TABLE %s (%s)" %
+                    (table, ",".join(c + " TEXT" for c in cols)))
+        con.executemany(
+            "INSERT INTO %s VALUES (%s)" % (table, ",".join("?" * len(cols))),
+            rows[1:])
+    _load("src_orders", "etl_orders_raw.csv")
+    _load("src_returns", "etl_returns.csv")
+    _load("ref_customers", "etl_customers_ref.csv")
+    _load("ref_products", "etl_products_ref.csv")
+    _load("src_wide_sales", "etl_wide_sales.csv")
+    # empty typed targets, mirroring etl_demo_setup.sql
+    con.execute("""CREATE TABLE tgt_sales_mart (
+        region TEXT, segment TEXT, n_orders INTEGER,
+        units INTEGER, total_revenue REAL)""")
+    con.execute("""CREATE TABLE tgt_rejects (
+        order_id TEXT, cust_id TEXT, sku TEXT, qty REAL,
+        unit_price REAL, order_date TEXT, status TEXT, channel TEXT)""")
+    con.execute("""CREATE TABLE tgt_net_units (sku TEXT, net_units REAL)""")
+    con.execute("""CREATE TABLE tgt_channel_pivot (
+        sales_date TEXT, store REAL, web REAL, partner REAL)""")
+    con.commit(); con.close()
+    print("seeded", db)
+
+# --------------------------------------------------------------------------
+# vehicles.csv — automotive/address records with planted synonym and fuzzy
+# duplicates: exercises the built-in domain dictionaries ("4x4"~"4wd",
+# "st"~"street", "ave"~"avenue") and custom per-run synonyms in the Dedup tab
+# --------------------------------------------------------------------------
+with open(OUT / "vehicles.csv", "w", newline="") as f:
+    w = csv.writer(f)
+    w.writerow(["model", "addr"])
+    w.writerows([
+        ["Tundra 4X4", "123 Main St"],
+        ["Tundra 4WD", "123 Main Street"],
+        ["Tundra 4x4", "123 main st."],
+        ["Camry SE", "10 First Ave"],
+        ["Camry Special Edition", "10 1st Avenue"],
+        ["Corolla LE", "10 First Avenue"],
+        ["Accord EX", "500 Pine Rd"],
+        ["Accord EX-L", "500 Pine Road"],
+        ["Civic LX", "77 Oak Blvd"],
+    ])
+
+# --------------------------------------------------------------------------
+# quality_snapshot.csv / quality_snapshot_dirty.csv — same schema, clean vs
+# degraded. The rules-drift test pattern: suggest rules on the CLEAN file,
+# then overwrite the registered file with the dirty copy and re-run — the
+# strict rules (not_null, valid dtype) fail exactly on the planted rows.
+# Testers copy dirty over clean OUTSIDE the app (file explorer) to mimic
+# a degraded upstream extract arriving.
+# --------------------------------------------------------------------------
+_clean = [["order_id", "customer_id", "qty", "unit_price", "order_date"]]
+for i in range(1, 40):
+    _clean.append([f"O-{i}", f"C{i}", "3", "10.0", "2024-06-01"])
+_dirty = _clean + [
+    ["O-42", "", "3", "10.0", "2024-06-01"],      # null customer_id
+    ["O-43", "C43", "", "10.0", "2024-06-01"],    # null qty
+    ["O-44", "C44", "3", "", "2024-06-01"],       # null unit_price
+    ["O-45", "C45", "3", "10.0", "not-a-date"],   # broken date
+]
+with open(OUT / "quality_snapshot.csv", "w", newline="") as f:
+    csv.writer(f).writerows(_clean)
+with open(OUT / "quality_snapshot_dirty.csv", "w", newline="") as f:
+    csv.writer(f).writerows(_dirty)
 
 print("samples written to", OUT)

@@ -18,7 +18,8 @@ pydantic>=2.5
 
 # LLM
 requests>=2.31
-# boto3>=1.34           # optional: AWS Bedrock provider + Aurora IAM auth
+# boto3>=1.34           # optional: S3 sources, AWS Bedrock provider + Aurora IAM auth
+# moto>=5.0             # optional: tests only — in-memory S3 mock
 # mcp>=1.0              # optional: Aurora via AWS MCP (Data API / pgwire)
 # awslabs.postgres-mcp-server>=1.2   # optional: the MCP server process itself
 

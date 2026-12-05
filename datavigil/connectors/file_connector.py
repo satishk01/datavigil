@@ -193,6 +193,66 @@ class FileConnector(Connector):
             raise ValueError(f"Unsupported file type: {suffix}")
         return df
 
+    def save(self, dataset: str, df: pd.DataFrame,
+             mode: str = "append", keys: Optional[list] = None):
+        """Write a dataset file — the ETL target for file sources.
+
+        CSV/TSV and Parquet supported; mode = append|replace|fail|upsert."""
+        if mode == "upsert":
+            return self._upsert(dataset, df, keys)
+        target, _ = self._resolve(dataset)
+        suffix = target.suffix.lower()
+        if mode == "fail" and target.exists():
+            raise FileExistsError(f"Target exists: {target}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if suffix in _PARQUET:
+            if mode == "append" and target.exists():
+                old = pd.read_parquet(target)
+                df = pd.concat([old, df], ignore_index=True)
+            df.to_parquet(target, index=False)
+        elif suffix in _DELIMITED:
+            sep = self.options.get("sep") or self.options.get("delimiter") \
+                or ("\t" if suffix == ".tsv" else ",")
+            append = mode == "append" and target.exists()
+            df.to_csv(target, sep=sep, index=False,
+                      mode="a" if append else "w",
+                      header=not append)
+        else:
+            raise ValueError(
+                f"Cannot write {suffix or 'extensionless'} datasets "
+                "— file targets support CSV/TSV/Parquet")
+        return len(df)
+
+    def _upsert(self, dataset: str, df: pd.DataFrame,
+                keys: Optional[list]) -> dict:
+        """Update rows matching `keys`, insert the rest — the file target's
+        Informatica 'update else insert'. Returns row/insert/update counts."""
+        if not keys:
+            raise ValueError("upsert needs key columns (config keys=[...])")
+        missing = [k for k in keys if k not in df.columns]
+        if missing:
+            raise ValueError(f"upsert key column(s) not in flow: {missing}")
+        target, _ = self._resolve(dataset)
+        n_in = len(df)
+        new_keys = {tuple(str(v) for v in row)
+                    for row in df[keys].itertuples(index=False, name=None)}
+        inserted, updated = n_in, 0
+        if target.exists():
+            old = self.load(dataset)
+            old_keys = {tuple(str(v) for v in row)
+                        for row in old[keys].itertuples(index=False, name=None)}
+            flow_keys = [tuple(str(v) for v in row)
+                         for row in df[keys].itertuples(index=False, name=None)]
+            updated = sum(1 for k in flow_keys if k in old_keys)
+            inserted = n_in - updated
+            keep = ~pd.Series(
+                [tuple(str(v) for v in row) in new_keys
+                 for row in old[keys].itertuples(index=False, name=None)],
+                index=old.index)
+            df = pd.concat([old[keep], df], ignore_index=True)
+        self.save(dataset, df, mode="replace")
+        return {"rows": n_in, "inserted": inserted, "updated": updated}
+
     def row_count(self, dataset: str) -> Optional[int]:
         target, sheet = self._resolve(dataset)
         suffix = target.suffix.lower()

@@ -50,6 +50,41 @@ def render_docx(data: dict, path: str) -> str:
         p.add_run(f"Note: metrics computed on a sample of the first "
                   f"{sampled:,} of {prof['row_count']:,} rows.").italic = True
 
+    # ---- governance ----
+    gov = data.get("governance") or {}
+    if gov:
+        doc.add_heading("Governance", level=1)
+        t = doc.add_table(rows=0, cols=2)
+        t.style = "Light Grid Accent 1"
+        for k, v in (("Sensitivity level", gov.get("level") or "internal"),
+                     ("Owner", gov.get("owner") or "—"),
+                     ("Tier", gov.get("tier") or "—")):
+            cells = t.add_row().cells
+            cells[0].text = k
+            cells[1].text = str(v)
+        flagged = gov.get("flagged_columns") or {}
+        if flagged:
+            doc.add_paragraph(
+                "Sensitive columns detected (auto-classification; "
+                "✔ = confirmed by a steward):")
+            t = doc.add_table(rows=1, cols=4)
+            t.style = "Light Grid Accent 1"
+            for i, h in enumerate(("Column", "Classification",
+                                   "Level", "Evidence")):
+                t.rows[0].cells[i].text = h
+            for c, m in flagged.items():
+                cells = t.add_row().cells
+                cells[0].text = str(c) + (" ✔" if m.get("confirmed") else "")
+                cells[1].text = str(m["classification"])
+                cells[2].text = str(m.get("level", ""))
+                cells[3].text = ", ".join(m.get("signals", []))[:120]
+        up = gov.get("upstream") or []
+        dn = gov.get("downstream") or []
+        if up or dn:
+            doc.add_paragraph(
+                f"Lineage — upstream: {', '.join(up) if up else 'none recorded'}; "
+                f"downstream: {', '.join(dn) if dn else 'none recorded'}.")
+
     # ---- AI / heuristic assessment ----
     if analysis.get("summary"):
         doc.add_heading("Assessment", level=1)

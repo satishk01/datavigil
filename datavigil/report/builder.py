@@ -16,6 +16,7 @@ def build_report_data(
     anomalies: Optional[AnomalyResult] = None,
     analysis: Optional[dict] = None,
     history: Optional[list[dict]] = None,
+    governance: Optional[dict] = None,
 ) -> dict:
     """Normalise profile/run/anomaly/AI results into one report-ready dict."""
     data: dict = {
@@ -95,6 +96,9 @@ def build_report_data(
 
     if analysis:
         data["analysis"] = analysis
+
+    if governance:
+        data["governance"] = governance
 
     return data
 

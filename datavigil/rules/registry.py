@@ -98,6 +98,41 @@ def _unique_combo(df, column, params):
     return failed, f"combination {cols} must be unique"
 
 
+@rule("semantic_unique", dimension="uniqueness",
+      label="No semantic (synonym/fuzzy) duplicates", needs_column=False,
+      param_schema={"columns": ["name"], "threshold": 0.85,
+                    "synonyms": {"4x4": "4wd"},
+                    "use_builtin_synonyms": True,
+                    "domains": ["auto", "address"],
+                    "include_exact": False})
+def _semantic_unique(df, column, params):
+    """Flags rows in semantic duplicate clusters.
+
+    'Semantic' = equal after normalization + synonym mapping ("4X4"~"4WD",
+    "St"~"Street", "Apt"~"Apartment") or fuzzy-similar at `threshold`.
+    include_exact=False (default) leaves pure exact duplicates to the
+    `unique` rule; set it True to flag those too.
+    """
+    from ..dedup import find_duplicates, failed_row_mask
+    from ..dedup.dictionary import merged_synonyms
+    from ..core.config import Config
+    cols = params.get("columns") or ([column] if column else list(df.columns))
+    res = find_duplicates(
+        df, columns=cols, threshold=params.get("threshold", 0.85),
+        synonyms=merged_synonyms(Config.load().app_dir,
+                                 params.get("synonyms")),
+        use_builtin_synonyms=params.get("use_builtin_synonyms", True),
+        domains=params.get("domains"),
+        weights=params.get("weights"),
+        max_clusters=None)          # full cluster list — needed for exact row counts
+    include_exact = params.get("include_exact", False)
+    mask = failed_row_mask(res, len(df), include_exact=include_exact)
+    kind = "exact + semantic" if include_exact else "semantic"
+    return (pd.Series(mask, index=df.index),
+            f"no {kind} duplicates in {cols} (similarity >= "
+            f"{params.get('threshold', 0.85)})")
+
+
 # --------------------------------------------------------------------------
 # Validity
 # --------------------------------------------------------------------------

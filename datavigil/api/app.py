@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -43,6 +43,44 @@ class AskReq(BaseModel):
     source: str
     dataset: str
     question: str
+
+
+class DedupReq(BaseModel):
+    source: str
+    dataset: str
+    columns: Optional[list[str]] = None    # match key; null = all columns
+    threshold: float = 0.85                # pair similarity needed to match
+    synonyms: Optional[dict] = None        # custom {alias: canonical}
+    use_builtin_synonyms: bool = True
+    domains: Optional[list[str]] = None    # generic|address|business|auto
+    weights: Optional[dict] = None         # {column: weight} for composite score
+
+
+class CatalogUpdateReq(BaseModel):
+    owner: Optional[str] = None
+    steward: Optional[str] = None
+    tier: Optional[str] = None                # bronze|silver|gold
+    description: Optional[str] = None
+    tags: Optional[list[str]] = None
+    columns: Optional[dict] = None            # {col: {classification, ...}}
+
+
+class LineageEdgeReq(BaseModel):
+    upstream: str                             # "source.dataset"
+    downstream: str
+    job: str = "manual"
+    column_map: Optional[list] = None         # [{src, tgt, transform}]
+
+
+class TermReq(BaseModel):
+    definition: str = ""
+    owner: Optional[str] = None
+    columns: Optional[list] = None            # ["source.dataset.column"]
+
+
+class PipelineReq(BaseModel):
+    spec: dict                       # {name, nodes:[...], edges:[...]}
+    sample: int = 500
 
 
 class MappingReq(BaseModel):
@@ -84,8 +122,33 @@ def create_app(cfg: Optional[Config] = None) -> FastAPI:
     app = FastAPI(title="DataVigil", version="0.1.0",
                   description="Independent data quality & profiling platform")
 
+    # Optional API-key gate: set DATAVIGIL_API_KEY to require an
+    # `X-API-Key` header on every /api/* call except /api/health (kept
+    # open for monitoring). Unset -> open, same as before.
+    import os
+    _api_key = os.environ.get("DATAVIGIL_API_KEY")
+    if _api_key:
+        @app.middleware("http")
+        async def _require_key(request, call_next):
+            path = request.url.path
+            if (path.startswith("/api")
+                    and path != "/api/health"
+                    and request.headers.get("x-api-key") != _api_key):
+                return JSONResponse(
+                    {"detail": "missing or invalid API key"},
+                    status_code=401)
+            return await call_next(request)
+
     if (WEB_DIR / "static").exists():
-        app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+        class _NoCacheStatic(StaticFiles):
+            # local tool: browsers must revalidate CSS/JS every load so
+            # UI changes take effect without a hard refresh
+            async def get_response(self, path, scope):
+                r = await super().get_response(path, scope)
+                r.headers["Cache-Control"] = "no-cache"
+                return r
+        app.mount("/static", _NoCacheStatic(directory=WEB_DIR / "static"),
+                  name="static")
 
     # ---- dashboard ----
     @app.get("/", response_class=HTMLResponse)
@@ -135,6 +198,40 @@ def create_app(cfg: Optional[Config] = None) -> FastAPI:
     def register_source(req: SourceReq):
         try:
             return svc.register_source(req.name, req.type, **req.params)
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    def _masked(detail: dict) -> dict:
+        params = {}
+        for k, v in (detail.get("params") or {}).items():
+            if (svc._is_sensitive_key(k) and isinstance(v, str)
+                    and not v.startswith("${")):
+                params[k] = "••••"
+            else:
+                params[k] = v
+        return {"name": detail["name"], "type": detail["type"],
+                "params": params}
+
+    @app.get("/api/sources/{name}")
+    def source_detail_ep(name: str):
+        detail = svc.source_detail(name)
+        if detail is None:
+            raise HTTPException(404, f"Unknown source: {name}")
+        return _masked(detail)
+
+    @app.put("/api/sources/{name}")
+    def update_source_ep(name: str, req: SourceReq):
+        try:
+            return svc.update_source(name, req.type, **req.params)
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/sources/{name}/test")
+    def test_source_ep(name: str):
+        try:
+            return svc.test_source(name)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
         except Exception as e:
             raise HTTPException(400, str(e))
 
@@ -324,6 +421,206 @@ def create_app(cfg: Optional[Config] = None) -> FastAPI:
             return to_jsonable(svc.anomalies(source, dataset, methods=m))
         except Exception as e:
             raise HTTPException(400, str(e))
+
+    # ---- semantic de-duplication ----
+    @app.post("/api/dedup")
+    def dedup_ep(req: DedupReq):
+        try:
+            res = svc.dedup(req.source, req.dataset, columns=req.columns,
+                            threshold=req.threshold, synonyms=req.synonyms,
+                            use_builtin_synonyms=req.use_builtin_synonyms,
+                            domains=req.domains,
+                            weights=req.weights)
+            return to_jsonable(res)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    # ---- shared synonym dictionary ----
+    @app.get("/api/synonyms")
+    def get_synonyms():
+        return svc.get_synonyms()
+
+    @app.put("/api/synonyms")
+    def put_synonyms(body: dict):
+        """Upsert {alias: canonical} pairs; empty canonical removes."""
+        try:
+            return svc.set_synonyms(body)
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/synonyms/{alias}")
+    def del_synonym(alias: str):
+        if not svc.delete_synonym(alias):
+            raise HTTPException(404, f"Alias '{alias}' not in dictionary")
+        return {"deleted": alias}
+
+    # ---- governance: catalog / lineage / glossary ----
+    @app.get("/api/catalog")
+    def catalog_ep():
+        return svc.catalog()
+
+    @app.get("/api/catalog/{source}/{dataset}")
+    def catalog_entry_ep(source: str, dataset: str):
+        return svc.catalog_entry(source, dataset)
+
+    @app.put("/api/catalog/{source}/{dataset}")
+    def catalog_update_ep(source: str, dataset: str, req: CatalogUpdateReq):
+        try:
+            return svc.update_catalog(
+                source, dataset,
+                {k: v for k, v in req.model_dump().items() if v is not None})
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/catalog/{source}/{dataset}/classify")
+    def catalog_classify_ep(source: str, dataset: str):
+        try:
+            return svc.classify_dataset(source, dataset)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/lineage")
+    def lineage_ep():
+        return svc.lineage()
+
+    @app.post("/api/lineage")
+    def lineage_add_ep(req: LineageEdgeReq):
+        try:
+            return svc.add_lineage(req.upstream, req.downstream,
+                                   job=req.job, column_map=req.column_map)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/lineage/{edge_id}")
+    def lineage_del_ep(edge_id: str):
+        if not svc.delete_lineage(edge_id):
+            raise HTTPException(404, f"Edge '{edge_id}' not found")
+        return {"deleted": edge_id}
+
+    @app.get("/api/lineage/{node}/upstream")
+    def lineage_up_ep(node: str):
+        return svc.lineage_upstream(node)
+
+    @app.get("/api/lineage/{node}/downstream")
+    def lineage_down_ep(node: str):
+        return svc.lineage_downstream(node)
+
+    @app.get("/api/lineage/{node}/impact")
+    def lineage_impact_ep(node: str):
+        return svc.lineage_impact(node)
+
+    @app.get("/api/lineage/{node}/columns")
+    def lineage_cols_ep(node: str):
+        return svc.lineage_columns(node)
+
+    @app.get("/api/glossary")
+    def glossary_ep():
+        return svc.glossary()
+
+    @app.put("/api/glossary/{name}")
+    def glossary_put_ep(name: str, req: TermReq):
+        return svc.set_term(name, req.definition, req.owner, req.columns)
+
+    @app.delete("/api/glossary/{name}")
+    def glossary_del_ep(name: str):
+        if not svc.delete_term(name):
+            raise HTTPException(404, f"Term '{name}' not found")
+        return {"deleted": name}
+
+    # ---- ETL designer ----
+    @app.get("/api/etl/components")
+    def etl_components_ep():
+        return svc.etl_components()
+
+    @app.get("/api/etl")
+    def etl_list_ep():
+        return svc.etl_list()
+
+    @app.get("/api/etl/{name}")
+    def etl_get_ep(name: str):
+        try:
+            return svc.etl_get(name)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+
+    @app.put("/api/etl/{name}")
+    def etl_save_ep(name: str, spec: dict):
+        spec = dict(spec)
+        spec["name"] = name
+        try:
+            return svc.etl_save(spec)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/etl/{name}")
+    def etl_delete_ep(name: str):
+        if not svc.etl_delete(name):
+            raise HTTPException(404, f"Pipeline '{name}' not found")
+        return {"deleted": name}
+
+    @app.post("/api/etl/validate")
+    def etl_validate_ep(req: PipelineReq):
+        try:
+            return svc.etl_validate(req.spec, sample=req.sample)
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/etl/preview")
+    def etl_preview_ep(req: PipelineReq):
+        try:
+            return svc.etl_preview(req.spec, sample=req.sample)
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/etl/pseudocode")
+    def etl_pseudo_ep(req: PipelineReq):
+        try:
+            return {"pseudocode": svc.etl_pseudocode(req.spec)}
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/etl/run")
+    def etl_run_ep(req: PipelineReq):
+        try:
+            return svc.etl_run(req.spec)
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    # ---- run monitor: background execution + real-time session logs ----
+    @app.post("/api/etl/start")
+    def etl_start_ep(body: dict):
+        try:
+            return svc.etl_start_run(spec=body.get("spec"),
+                                     pipeline=body.get("pipeline"))
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/etl/run/list")
+    def etl_run_list_ep(limit: int = 50):
+        return svc.etl_run_list(limit)
+
+    @app.get("/api/etl/run/{run_id}")
+    def etl_run_status_ep(run_id: str, since: int = 0):
+        try:
+            return svc.etl_run_status(run_id, since=since)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+
+    @app.get("/api/etl/run/{run_id}/export")
+    def etl_run_export_ep(run_id: str):
+        try:
+            fname, text = svc.etl_run_export(run_id)
+        except KeyError as e:
+            raise HTTPException(404, str(e))
+        return PlainTextResponse(
+            text, media_type="text/plain",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
     # ---- AI root-cause analysis ----
     @app.post("/api/analyze")

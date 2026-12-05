@@ -1,0 +1,12 @@
+{
+  "name": "txn-to-daily",
+  "source_file": "samples/txn.csv",
+  "target_file": "samples/daily_summary.csv",
+  "cardinality": "N:1",
+  "key_pairs": [{ "src": "txn_date", "tgt": "txn_date" }],
+  "columns": [],
+  "aggregates": [
+    { "src": "amount", "tgt": "total_amount", "op": "sum",
+      "tolerance": 0.01 }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "name": "customers-to-stg",
+  "source_file": "samples/customers_src.csv",
+  "target_file": "samples/stg_customers.csv",
+  "cardinality": "1:1",
+  "key_pairs": [{ "src": "customer_id", "tgt": "customer_id" }],
+  "columns": [
+    { "tgt": "full_name", "transform": "first_name + ' ' + last_name" },
+    { "src": "email", "tgt": "email" },
+    { "src": "segment", "tgt": "segment" }
+  ]
+}

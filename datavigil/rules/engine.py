@@ -16,6 +16,7 @@ import datetime as _dt
 import pandas as pd
 
 from ..core.config import Config
+from ..core import jsonstore
 from ..core.models import (
     DQDimension, Rule, RuleResult, RunResult, Severity, to_jsonable,
 )
@@ -130,7 +131,7 @@ def save_run(run: RunResult, cfg: Config) -> Path:
     runs_dir = Path(cfg.app_dir) / "runs"
     runs_dir.mkdir(parents=True, exist_ok=True)
     path = runs_dir / f"{run.started_at.replace(':', '-')}_{run.id}.json"
-    path.write_text(json.dumps(to_jsonable(run), indent=2, default=str))
+    jsonstore.write_json(path, to_jsonable(run))
     return path
 
 

@@ -100,6 +100,52 @@ def _examples(series_vals, n=_MAX_EXAMPLES) -> list:
     return out
 
 
+def _canonical_sort_value(v) -> str:
+    try:
+        if pd.isna(v):
+            return "0|null"
+    except Exception:
+        pass
+    if (isinstance(v, (int, float, np.integer, np.floating))
+            and not isinstance(v, (bool, np.bool_))):
+        return f"1|{float(v):.17g}"
+    return f"2|{type(v).__name__}|{repr(v)}"
+
+
+def _merge_value_rows(a: pd.DataFrame, b: pd.DataFrame,
+                      val_cols: list, mapping: DatasetMapping) -> pd.DataFrame:
+    if mapping.cardinality != Cardinality.MANY_MANY:
+        merged = a.merge(b, on="__k__", suffixes=("", "__t"), indicator=False)
+        merged["__pair_missing"] = False
+        return merged
+
+    common = set(a["__k__"].dropna()) & set(b["__k__"].dropna())
+    a2 = a[a["__k__"].isin(common)].copy()
+    b2 = b[b["__k__"].isin(common)].copy()
+    sort_cols = [cm.tgt for cm in val_cols]
+
+    def prep(df, present_col):
+        out = df.copy()
+        if sort_cols:
+            out["__sort__"] = out[sort_cols].apply(
+                lambda row: "".join(_canonical_sort_value(v) for v in row),
+                axis=1)
+        else:
+            out["__sort__"] = ""
+        out = out.sort_values(["__k__", "__sort__"], kind="mergesort")
+        out["__occ__"] = out.groupby("__k__").cumcount()
+        out[present_col] = True
+        return out
+
+    merged = prep(a2, "__present_a").merge(
+        prep(b2, "__present_b"), on=["__k__", "__occ__"], how="outer",
+        suffixes=("", "__t"), indicator=False)
+    present_a = merged["__present_a"].fillna(False).astype(bool)
+    present_b = merged["__present_b"].fillna(False).astype(bool)
+    merged["__pair_missing"] = present_a != present_b
+    return merged
+
+
 def reconcile(df_src: pd.DataFrame, df_tgt: pd.DataFrame,
               mapping: DatasetMapping) -> dict:
     checks: list[dict] = []
@@ -202,7 +248,7 @@ def reconcile(df_src: pd.DataFrame, df_tgt: pd.DataFrame,
 
     # -- value match --------------------------------------------------------
     val_cols = [cm for cm in mapping.columns
-                if cm.tgt in df_b.columns
+                if cm.tgt in df_b.columns and cm.tgt in df_a.columns
                 and (cm.transform or (cm.src or "") in df_src.columns
                      or cm.tgt in df_a.columns)]
     if has_keys and val_cols:
@@ -210,8 +256,8 @@ def reconcile(df_src: pd.DataFrame, df_tgt: pd.DataFrame,
         a["__k__"] = ka
         b = df_b.copy()
         b["__k__"] = kb
-        merged = a.merge(b, on="__k__", suffixes=("", "__t"),
-                         indicator=False)
+        merged = _merge_value_rows(a, b, val_cols, mapping)
+        pair_missing = merged["__pair_missing"].fillna(False).astype(bool)
         total_mm = 0
         for cm in val_cols:
             s = merged[cm.tgt]
@@ -224,9 +270,10 @@ def reconcile(df_src: pd.DataFrame, df_tgt: pd.DataFrame,
                 sn = pd.to_numeric(s, errors="coerce")
                 tn = pd.to_numeric(t, errors="coerce")
                 diff = (sn - tn).abs() > cm.tolerance
-                neq = diff & ~(both_null) & (sn.notna() | tn.notna())
+                value_neq = diff & ~(both_null) & (sn.notna() | tn.notna())
             else:
-                neq = (s.ne(t) | (s.isna() != t.isna())) & ~both_null
+                value_neq = (s.ne(t) | (s.isna() != t.isna())) & ~both_null
+            neq = pair_missing | value_neq
             nmm = int(neq.sum())
             total_mm += nmm
             if nmm:

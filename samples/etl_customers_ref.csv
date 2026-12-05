@@ -1,0 +1,9 @@
+cust_id,cust_name,region,segment,contact_email
+C001,Acme Retail,North,Gold,ops@acmeretail.example.com
+C002,BestBuy Wholesale,North,Silver,orders@bestbuyw.example.com
+C003,Corner Store,South,Bronze,cornerstore@example.com
+C004,Delta Mart,South,Gold,buy@deltamart.example.com
+C005,East Emporium,East,Silver,sales@eastemporium.example.com
+C006,Fairway Foods,East,Bronze,supply@fairwayfoods.example.com
+C007,Green Grocers,West,Gold,it@greengrocers.example.com
+C008,Harbor Hub,West,Silver,admin@harborhub.example.com

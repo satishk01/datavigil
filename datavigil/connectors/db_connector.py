@@ -151,5 +151,82 @@ class DBConnector(Connector):
         """Run an arbitrary read query (used for custom-SQL rules)."""
         return pd.read_sql(text(sql), self.engine)
 
+    def save(self, dataset: str, df: pd.DataFrame,
+             mode: str = "append", keys: Optional[list] = None):
+        """Write rows into a table — the ETL 'table' target mode.
+
+        mode = append (insert) | replace (truncate+load) | fail | upsert.
+        Upsert updates rows matching `keys` and inserts the rest, inside
+        one transaction (delete-then-insert — portable across dialects)."""
+        if mode == "upsert":
+            return self._upsert(dataset, df, keys)
+        if_exists = {"append": "append", "replace": "replace",
+                     "fail": "fail"}.get(mode)
+        if if_exists is None:
+            raise ValueError(f"mode must be append|replace|fail, got {mode!r}")
+        schema, _, table = dataset.rpartition(".")
+        df.to_sql(table, self.engine, schema=schema or self.schema,
+                  if_exists=if_exists, index=False)
+        return len(df)
+
+    def _upsert(self, dataset: str, df: pd.DataFrame,
+                keys: Optional[list]) -> dict:
+        if not keys:
+            raise ValueError("upsert needs key columns (config keys=[...])")
+        missing = [k for k in keys if k not in df.columns]
+        if missing:
+            raise ValueError(f"upsert key column(s) not in flow: {missing}")
+        schema, _, table = dataset.rpartition(".")
+        schema = schema or self.schema
+        qualified = f'"{schema}"."{table}"' if schema else f'"{table}"'
+        key_cols = ", ".join(f'"{k}"' for k in keys)
+        n_in = len(df)
+
+        with self.engine.begin() as cx:
+            existing = pd.read_sql(
+                text(f"SELECT {key_cols} FROM {qualified}"), cx)
+            new_keys = {tuple(str(v) for v in row)
+                        for row in df[keys].itertuples(index=False, name=None)}
+            old_keys = {tuple(str(v) for v in row)
+                        for row in existing[keys].itertuples(index=False, name=None)}
+            # count input ROWS whose key already exists (not distinct keys):
+            # accurate even when the flow itself carries duplicate keys
+            flow_keys = [tuple(str(v) for v in row)
+                         for row in df[keys].itertuples(index=False, name=None)]
+            updated = sum(1 for k in flow_keys if k in old_keys)
+            inserted = n_in - updated
+
+            # delete the rows being updated, then insert the full flow
+            if updated:
+                rows = [row for row in df[keys].itertuples(index=False, name=None)
+                        if tuple(str(v) for v in row) in old_keys]
+                # dedupe key tuples — one delete per distinct key
+                seen, uniq = set(), []
+                for row in rows:
+                    t = tuple(str(v) for v in row)
+                    if t not in seen:
+                        seen.add(t)
+                        uniq.append(row)
+                for chunk_start in range(0, len(uniq), 500):
+                    chunk = uniq[chunk_start:chunk_start + 500]
+                    clauses, params = [], {}
+                    for i, row in enumerate(chunk):
+                        parts = []
+                        for j, k in enumerate(keys):
+                            pname = f"p{i}_{j}"
+                            v = row[j]
+                            if pd.isna(v):
+                                parts.append(f'"{k}" IS NULL')
+                            else:
+                                parts.append(f'"{k}" = :{pname}')
+                                params[pname] = v.item() if hasattr(v, "item") else v
+                        clauses.append("(" + " AND ".join(parts) + ")")
+                    cx.execute(
+                        text(f"DELETE FROM {qualified} WHERE "
+                             + " OR ".join(clauses)), params)
+        df.to_sql(table, self.engine, schema=schema,
+                  if_exists="append", index=False)
+        return {"rows": n_in, "inserted": inserted, "updated": updated}
+
     def close(self) -> None:
         self.engine.dispose()

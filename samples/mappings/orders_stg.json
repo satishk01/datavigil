@@ -1,0 +1,16 @@
+{
+  "name": "orders-to-stg",
+  "source_file": "samples/orders_src.csv",
+  "target_file": "samples/stg_orders.csv",
+  "cardinality": "1:1",
+  "key_pairs": [{ "src": "order_id", "tgt": "order_id" }],
+  "columns": [
+    { "tgt": "order_total", "transform": "qty * unit_price",
+      "tolerance": 0.01 },
+    { "src": "status", "tgt": "status" }
+  ],
+  "aggregates": [
+    { "src": "order_total", "tgt": "order_total", "op": "sum",
+      "tolerance": 0.5 }
+  ]
+}

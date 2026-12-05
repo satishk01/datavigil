@@ -16,6 +16,8 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Optional
 
+from . import jsonstore
+
 APP_DIR = Path(os.environ.get("DATAVIGIL_HOME", Path.home() / ".datavigil"))
 DATA_DIR = APP_DIR / "data"
 RUNS_DIR = APP_DIR / "runs"
@@ -125,10 +127,11 @@ class Config:
         p = Path(self.app_dir) / "config.yaml"
         try:
             import yaml  # type: ignore
-            p.write_text(yaml.safe_dump(self.to_dict(), sort_keys=False))
+            jsonstore.write_text_atomic(
+                p, yaml.safe_dump(self.to_dict(), sort_keys=False))
         except ImportError:
-            (Path(self.app_dir) / "config.json").write_text(
-                json.dumps(self.to_dict(), indent=2))
+            jsonstore.write_json(Path(self.app_dir) / "config.json",
+                                 self.to_dict())
         return p
 
     def to_dict(self) -> dict:

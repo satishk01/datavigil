@@ -92,6 +92,10 @@ def _run_job(svc, job: dict) -> dict:
     name = job.get("name") or job.get("dataset") or jtype
     out = {"name": name, "type": jtype, "passed": False}
 
+    if job.get("_pre_register_error"):
+        out["error"] = job["_pre_register_error"]
+        return out
+
     if jtype == "audit":
         data = svc.audit(job["source"], job["dataset"], use_ai=job.get("use_ai", False))
         score = (data.get("run") or {}).get("score", 0.0)
@@ -144,24 +148,28 @@ def run_batch(svc, manifest: dict,
     # temp names). source_file works on any job; pair jobs may also give a
     # target_file for file<->file reconciliation.
     for i, job in enumerate(jobs):
-        if job.get("source_file"):
-            fname = job["source_file"]
-            src_name = f"batch_{i}_{Path(fname).stem}"
-            svc.register_source(src_name, "file", path=fname,
-                                **(job.get("options") or {}))
-            datasets = svc.list_datasets(src_name)
-            job["_src_a"] = src_name
-            job["_ds_a"] = job.get("dataset") or datasets[0]
-            job.setdefault("source", src_name)
-            job.setdefault("dataset", job["_ds_a"])
-        if job.get("target_file"):
-            fname = job["target_file"]
-            src_name = f"batch_{i}_{Path(fname).stem}_tgt"
-            svc.register_source(src_name, "file", path=fname,
-                                **(job.get("target_options") or {}))
-            datasets = svc.list_datasets(src_name)
-            job["target_source"] = src_name
-            job.setdefault("target_dataset", datasets[0])
+        # a bad file in one job must fail that job, not kill the batch
+        try:
+            if job.get("source_file"):
+                fname = job["source_file"]
+                src_name = f"batch_{i}_{Path(fname).stem}"
+                svc.register_source(src_name, "file", path=fname,
+                                    **(job.get("options") or {}))
+                datasets = svc.list_datasets(src_name)
+                job["_src_a"] = src_name
+                job["_ds_a"] = job.get("dataset") or datasets[0]
+                job.setdefault("source", src_name)
+                job.setdefault("dataset", job["_ds_a"])
+            if job.get("target_file"):
+                fname = job["target_file"]
+                src_name = f"batch_{i}_{Path(fname).stem}_tgt"
+                svc.register_source(src_name, "file", path=fname,
+                                    **(job.get("target_options") or {}))
+                datasets = svc.list_datasets(src_name)
+                job["target_source"] = src_name
+                job.setdefault("target_dataset", datasets[0])
+        except Exception as e:
+            job["_pre_register_error"] = str(e)
 
     results: list[dict] = []
     started = _dt.datetime.now(_dt.timezone.utc)

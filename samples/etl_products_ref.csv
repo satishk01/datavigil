@@ -1,0 +1,9 @@
+sku,product_name,category,unit_cost
+SKU-100,Wireless Mouse,Electronics,12.0
+SKU-101,Keyboard,Electronics,25.0
+SKU-102,USB-C Cable,Electronics,4.0
+SKU-200,Office Chair,Furniture,80.0
+SKU-201,Desk Lamp,Furniture,18.0
+SKU-300,Coffee Beans 1kg,Grocery,9.0
+SKU-301,Green Tea 20ct,Grocery,3.5
+SKU-302,Water Bottle,Kitchen,6.0

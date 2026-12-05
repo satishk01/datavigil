@@ -77,6 +77,37 @@ def render_pdf(data: dict, path: str) -> str:
             f"{prof['row_count']:,} rows.</i>", italic))
     story.append(Spacer(1, 0.3 * cm))
 
+    gov = data.get("governance") or {}
+    if gov:
+        story.append(Paragraph("Governance", h2))
+        story.append(tbl(
+            [["Sensitivity level", gov.get("level") or "internal"],
+             ["Owner", gov.get("owner") or "—"],
+             ["Tier", gov.get("tier") or "—"]],
+            widths=[6 * cm, 9 * cm]))
+        flagged = gov.get("flagged_columns") or {}
+        if flagged:
+            story.append(Spacer(1, 0.15 * cm))
+            rows = [["Column", "Classification", "Level", "Evidence"]]
+            for c, m in flagged.items():
+                rows.append([
+                    str(c) + (" ✔" if m.get("confirmed") else ""),
+                    str(m["classification"]),
+                    str(m.get("level", "")),
+                    Paragraph(esc(", ".join(m.get("signals", []))[:120]),
+                              body)])
+            story.append(tbl(rows, widths=[3.5 * cm, 3.5 * cm, 3 * cm,
+                                           7 * cm]))
+        up = gov.get("upstream") or []
+        dn = gov.get("downstream") or []
+        if up or dn:
+            story.append(Spacer(1, 0.15 * cm))
+            story.append(Paragraph(
+                f"Lineage — upstream: {esc(', '.join(up)) if up else 'none recorded'}; "
+                f"downstream: {esc(', '.join(dn)) if dn else 'none recorded'}.",
+                body))
+        story.append(Spacer(1, 0.3 * cm))
+
     if analysis.get("summary"):
         story.append(Paragraph("Assessment", h2))
         story.append(Paragraph(esc(analysis["summary"]), body))

@@ -40,6 +40,17 @@ def suggest_rules(profile: TableProfile) -> list[Rule]:
                 threshold=1.0, description="Column is a candidate key",
                 source="suggested",
             ))
+            # text keys: also guard against near-dups ("4X4" vs "4WD")
+            if col.inferred_type in ("string", "categorical"):
+                rules.append(Rule(
+                    name=f"{c} semantically unique",
+                    rule_type="semantic_unique", column=c,
+                    params={"columns": [c], "threshold": 0.9},
+                    dimension=DQDimension.UNIQUENESS, severity=Severity.WARNING,
+                    threshold=0.99,
+                    description="No near-duplicate values (synonyms, typos, formatting)",
+                    source="suggested",
+                ))
 
         # Validity by inferred type
         if col.inferred_type == "numeric" and col.min is not None:

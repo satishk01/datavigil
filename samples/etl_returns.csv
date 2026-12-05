@@ -1,0 +1,6 @@
+return_id,order_id,sku,qty,reason
+R-501,O-1002,SKU-200,1,damaged
+R-502,O-1005,SKU-300,2,wrong item
+R-503,O-1007,SKU-302,5,defective
+R-504,O-1016,SKU-300,1,changed mind
+R-505,O-1020,SKU-200,1,arrived late

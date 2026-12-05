@@ -42,6 +42,11 @@ $$(".tab").forEach(t => t.onclick = () => {
   $("#empty-state").classList.add("hidden");
   $("#view-" + t.dataset.view).classList.remove("hidden");
   if (t.dataset.view === "report") loadHistory();
+  if (t.dataset.view === "dedup") loadSynonyms();
+  if (t.dataset.view === "govern") loadGovern();
+  if (t.dataset.view === "connections") loadConnections();
+  if (t.dataset.view === "etl") etlInit();
+  if (t.dataset.view === "etlrun") runMonInit();
 });
 
 /* ---------- sources ---------- */
@@ -130,6 +135,139 @@ $("#db-dialect").onchange = () => {
   $("#db-region").classList.toggle("hidden", !(aurora || $("#db-iam").checked));
 };
 
+/* ---------- connections tab ---------- */
+function connSummary(type, params) {
+  if (!params) return "";
+  if (type === "s3")
+    return params.path || ("s3://" + (params.bucket || "") + (params.prefix ? "/" + params.prefix : ""));
+  if (type === "copybook" || type === "file")
+    return params.path || "";
+  if (type === "mcp")
+    return params.method + " · " + (params.cluster || params.db_endpoint || params.database || "");
+  return params.url ||
+    [params.dialect, params.host, params.database].filter(Boolean).join(" · ") || "";
+}
+
+async function loadConnections() {
+  const host = $("#conn-table");
+  if (!host) return;
+  let sources = [];
+  try { sources = await api("/api/sources"); } catch { /* server unreachable */ }
+  if (!sources.length) {
+    host.innerHTML = `<div class="muted">No stored connections yet — create one on the left.</div>`;
+    return;
+  }
+  const rows = await Promise.all(sources.map(async (src) => {
+    let detail = null;
+    try { detail = await api(`/api/sources/${encodeURIComponent(src.name)}`); } catch {}
+    return { ...src, params: detail ? detail.params : {} };
+  }));
+  host.innerHTML = `<table><thead><tr>
+    <th>name</th><th>type</th><th>connection</th><th></th></tr></thead><tbody>` +
+    rows.map(r => `<tr>
+      <td><b>${esc(r.name)}</b></td>
+      <td><span class="pill pill-info">${esc(r.type)}</span></td>
+      <td class="tiny mono">${esc(connSummary(r.type, r.params))}</td>
+      <td style="white-space:nowrap">
+        <button class="btn ghost tiny" data-conn-use="${esc(r.name)}">Use</button>
+        <button class="btn ghost tiny" data-conn-test="${esc(r.name)}">Test</button>
+        <button class="btn ghost tiny" data-conn-edit="${esc(r.name)}">Edit</button>
+        <button class="btn ghost tiny" data-conn-del="${esc(r.name)}">Delete</button>
+      </td></tr>`).join("") + `</tbody></table>`;
+
+  host.querySelectorAll("[data-conn-use]").forEach(b => b.onclick = async () => {
+    state.source = b.dataset.connUse;
+    await refreshSources(); await fillMapSources();
+    toast(`“${b.dataset.connUse}” is now the active source`);
+  });
+  host.querySelectorAll("[data-conn-test]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "…";
+    try {
+      const r = await api(`/api/sources/${encodeURIComponent(b.dataset.connTest)}/test`,
+        { method: "POST" });
+      toast(`“${b.dataset.connTest}” OK — ${r.dataset_count} dataset(s)` +
+            (r.sample.length ? `: ${r.sample.slice(0, 3).join(", ")}` : ""));
+    } catch (e) { toast(`“${b.dataset.connTest}” failed: ` + e.message, true); }
+    finally { b.disabled = false; b.textContent = "Test"; }
+  });
+  host.querySelectorAll("[data-conn-del]").forEach(b => b.onclick = async () => {
+    const name = b.dataset.connDel;
+    if (!confirm(`Delete connection “${name}”?`)) return;
+    try {
+      await api(`/api/sources/${encodeURIComponent(name)}`, { method: "DELETE" });
+      if (state.source === name) { state.source = null; state.dataset = null; }
+      await refreshSources(); await fillMapSources(); await loadConnections();
+      toast(`Deleted connection “${name}”`);
+    } catch (e) { toast("Delete failed: " + e.message, true); }
+  });
+  host.querySelectorAll("[data-conn-edit]").forEach(b => b.onclick = async () => {
+    const name = b.dataset.connEdit;
+    let d;
+    try { d = await api(`/api/sources/${encodeURIComponent(name)}`); }
+    catch (e) { return toast(e.message, true); }
+    const prm = d.params || {};
+    const rest = (skip) => {
+      const out = Object.fromEntries(Object.entries(prm).filter(([k]) => !skip.includes(k)));
+      return Object.keys(out).length ? JSON.stringify(out) : "";
+    };
+    if (d.type === "file" || d.type === "copybook") {
+      $("#fs-name").value = name;
+      $("#fs-path").value = prm.path || "";
+      $("#fs-copybook").value = prm.copybook || "";
+      $("#fs-options").value = rest(["path", "copybook"]);
+    } else if (d.type === "s3") {
+      $("#s3-name").value = name;
+      $("#s3-bucket").value = prm.path || prm.bucket || "";
+      $("#s3-prefix").value = prm.prefix || "";
+      $("#s3-region").value = prm.region || "";
+      $("#s3-endpoint").value = prm.endpoint_url || "";
+      $("#s3-access").value = "";   // blank inherits the stored credential
+      $("#s3-secret").value = "";
+      $("#s3-options").value = rest(["path", "url", "bucket", "prefix", "region",
+        "endpoint_url", "aws_access_key_id", "aws_secret_access_key", "aws_session_token"]);
+    } else if (d.type === "mcp") {
+      $("#mcp-name").value = name;
+      $("#mcp-method").value = prm.method || "rdsapi";
+      $("#mcp-method").dispatchEvent(new Event("change"));
+      $("#mcp-cluster-arn").value = prm.cluster || "";
+      $("#mcp-endpoint").value = prm.db_endpoint || "";
+      $("#mcp-secret-arn").value = prm.secret_arn && !prm.secret_arn.startsWith("•") ? prm.secret_arn : "";
+      $("#mcp-database").value = prm.database || "";
+      $("#mcp-region").value = prm.region || "";
+      $("#mcp-schema").value = prm.schema || "";
+    } else {   // database family
+      $("#db-name").value = name;
+      $("#db-url").value = prm.url || "";
+      if (!prm.url) {
+        $("#db-dialect").value = prm.dialect || "postgres";
+        $("#db-host").value = prm.host || "";
+        $("#db-port").value = prm.port || "";
+        $("#db-user").value = prm.user || "";
+        $("#db-pass").value = "";   // blank inherits the stored password
+        $("#db-database").value = prm.database || "";
+        $("#db-schema").value = prm.schema || "";
+        $("#db-region").value = prm.region || "";
+        $("#db-iam").checked = !!prm.iam_auth;
+      }
+    }
+    toast(`Editing “${name}” — adjust and save; blank passwords/keys keep the stored values`);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+}
+
+/* Create or update a stored connection. Updating an existing name goes
+   through PUT so blank sensitive fields (passwords/keys) inherit the
+   stored values — secrets never round-trip through the browser. */
+async function saveConnection(name, type, params) {
+  const existing = (await api("/api/sources")).map(x => x.name);
+  if (existing.includes(name)) {
+    return api(`/api/sources/${encodeURIComponent(name)}`, { method: "PUT",
+      body: JSON.stringify({ name, type, params }) });
+  }
+  return api("/api/sources", { method: "POST",
+    body: JSON.stringify({ name, type, params }) });
+}
+
 $("#fs-connect").onclick = async () => {
   const name = $("#fs-name").value.trim();
   const path = $("#fs-path").value.trim();
@@ -142,11 +280,10 @@ $("#fs-connect").onclick = async () => {
   const type = cpy ? "copybook" : "file";
   if (cpy) params.copybook = cpy;
   try {
-    const info = await api("/api/sources", { method: "POST",
-      body: JSON.stringify({ name, type, params }) });
-    toast(`Registered “${name}” (${type}) — ${info.datasets.length} dataset(s)`);
+    const info = await saveConnection(name, type, params);
+    toast(`Saved connection “${name}” (${type}) — ${info.datasets.length} dataset(s)`);
     state.source = name; await refreshSources();
-    await fillMapSources();
+    await fillMapSources(); await loadConnections();
   } catch (err) { toast("Register failed: " + err.message, true); }
 };
 
@@ -167,12 +304,34 @@ $("#db-connect").onclick = async () => {
     if ($("#db-iam").checked) params.iam_auth = true;
   }
   try {
-    const info = await api("/api/sources", { method: "POST",
-      body: JSON.stringify({ name, type: "database", params }) });
-    toast(`Connected “${name}” — ${info.datasets.length} datasets`);
+    const info = await saveConnection(name, "database", params);
+    toast(`Saved connection “${name}” — ${info.datasets.length} datasets`);
     state.source = name; await refreshSources();
-    await fillMapSources();
+    await fillMapSources(); await loadConnections();
   } catch (err) { toast("Connect failed: " + err.message, true); }
+};
+
+$("#s3-connect").onclick = async () => {
+  const name = $("#s3-name").value.trim();
+  const rawBucket = $("#s3-bucket").value.trim();
+  if (!name || !rawBucket) return toast("Give a name and a bucket", true);
+  const params = {};
+  if (rawBucket.startsWith("s3://")) params.path = rawBucket;
+  else params.bucket = rawBucket;
+  for (const [k, id] of [["prefix", "s3-prefix"], ["region", "s3-region"],
+    ["endpoint_url", "s3-endpoint"], ["aws_access_key_id", "s3-access"],
+    ["aws_secret_access_key", "s3-secret"]]) {
+    const v = $("#" + id).value.trim(); if (v) params[k] = v;
+  }
+  const opts = $("#s3-options").value.trim();
+  if (opts) { try { Object.assign(params, JSON.parse(opts)); }
+              catch { return toast("Reader options is not valid JSON", true); } }
+  try {
+    const info = await saveConnection(name, "s3", params);
+    toast(`Saved connection “${name}” (s3) — ${info.datasets.length} dataset(s)`);
+    state.source = name; await refreshSources();
+    await fillMapSources(); await loadConnections();
+  } catch (err) { toast("S3 register failed: " + err.message, true); }
 };
 
 // pgwire needs an endpoint; Data API does not
@@ -192,11 +351,10 @@ $("#mcp-connect").onclick = async () => {
   }
   const btn = $("#mcp-connect"); btn.disabled = true; btn.textContent = "Connecting…";
   try {
-    const info = await api("/api/sources", { method: "POST",
-      body: JSON.stringify({ name, type: "mcp", params }) });
-    toast(`Connected “${name}” via AWS (${params.method}) — ${info.datasets.length} datasets`);
+    const info = await saveConnection(name, "mcp", params);
+    toast(`Saved connection “${name}” via AWS (${params.method}) — ${info.datasets.length} datasets`);
     state.source = name; await refreshSources();
-    await fillMapSources();
+    await fillMapSources(); await loadConnections();
   } catch (err) { toast("MCP connect failed: " + err.message, true); }
   finally { btn.disabled = false; btn.textContent = "Connect via AWS (MCP)"; }
 };
@@ -370,6 +528,103 @@ $("#btn-anomaly").onclick = async () => {
       <tbody>${rows}</tbody></table>`;
   } catch (err) { toast("Detection failed: " + err.message, true); }
   finally { btn.disabled = false; btn.textContent = "Detect anomalies"; }
+};
+
+/* ---------- semantic de-duplication ---------- */
+$("#btn-dedup").onclick = async () => {
+  if (!need()) return;
+  const btn = $("#btn-dedup"); btn.disabled = true; btn.textContent = "Scanning…";
+  let synonyms = null;
+  const stxt = $("#dd-synonyms").value.trim();
+  if (stxt) {
+    try { synonyms = JSON.parse(stxt); }
+    catch (e) {
+      btn.disabled = false; btn.textContent = "Find duplicates";
+      return toast("Synonyms is not valid JSON: " + e.message, true);
+    }
+  }
+  const cols = $("#dd-columns").value.split(",").map(s => s.trim()).filter(Boolean);
+  const doms = $("#dd-domains").value.split(",").map(s => s.trim()).filter(Boolean);
+  try {
+    const r = await api("/api/dedup", { method: "POST", body: JSON.stringify({
+      source: state.source, dataset: state.dataset,
+      columns: cols.length ? cols : null,
+      threshold: +$("#dd-threshold").value || 0.85,
+      domains: doms.length ? doms : null,
+      synonyms, use_builtin_synonyms: $("#dd-builtin").checked }) });
+    renderDedup(r);
+  } catch (err) { toast("Dedup failed: " + err.message, true); }
+  finally { btn.disabled = false; btn.textContent = "Find duplicates"; }
+};
+
+function renderDedup(r) {
+  $("#dd-summary").innerHTML = [
+    ["Rows scanned", r.rows_evaluated.toLocaleString()],
+    ["Duplicate clusters", r.cluster_count],
+    ["Semantic clusters", r.semantic_clusters],
+    ["Rows in clusters", r.duplicate_rows.toLocaleString()],
+    ["Dup %", (r.duplicate_row_pct * 100).toFixed(1) + "%"],
+  ].map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+  const rows = (r.clusters || []).map(c => {
+    const canon = (typeof c.canonical === "object" && c.canonical !== null)
+      ? JSON.stringify(c.canonical) : String(c.canonical);
+    const mem = (c.members || []).slice(0, 6)
+      .map(m => esc(JSON.stringify(m.value))).join("<br>");
+    const more = c.size > (c.members || []).length
+      ? `<br>… +${c.size - c.members.length} more` : "";
+    return `<tr>
+      <td class="num">${c.cluster_id}</td>
+      <td><b>${esc(canon)}</b></td>
+      <td class="num">${c.size}</td>
+      <td class="num">${c.distinct_records}</td>
+      <td>${c.exact ? '<span class="pill pill-info">exact</span>'
+                    : '<span class="pill pill-warn">semantic</span>'}</td>
+      <td class="num">${c.score.toFixed(2)}</td>
+      <td class="mono tiny">${mem}${more}</td>
+      <td class="tiny">${esc((c.match_reasons || []).join(", "))}</td>
+    </tr>`;
+  }).join("");
+  $("#dd-table").innerHTML =
+    `<div class="sectionlabel">Duplicate clusters` +
+    (r.pairs_truncated ? ` <span class="pill pill-warn">pair search truncated — narrow columns or raise threshold</span>` : "") +
+    `</div>` +
+    (rows ? `<table>
+      <thead><tr><th class="num">#</th><th>Canonical</th><th class="num">Rows</th><th class="num">Distinct</th><th>Type</th><th class="num">Min sim</th><th>Members</th><th>Why matched</th></tr></thead>
+      <tbody>${rows}</tbody></table>`
+    : `<p class="muted">No duplicates found at this threshold.</p>`);
+}
+
+/* ---------- shared synonym dictionary ---------- */
+async function loadSynonyms() {
+  try {
+    const d = await api("/api/synonyms");
+    const entries = Object.entries(d);
+    $("#syn-table").innerHTML = entries.length
+      ? `<div class="sectionlabel">${entries.length} alias(es)</div><table>
+        <thead><tr><th>Alias</th><th>Canonical</th><th></th></tr></thead><tbody>` +
+        entries.map(([a, c]) => `<tr>
+          <td class="mono">${esc(a)}</td><td class="mono">${esc(c)}</td>
+          <td><button class="btn ghost" data-syn="${esc(a)}" style="padding:2px 10px">remove</button></td>
+        </tr>`).join("") + `</tbody></table>`
+      : `<p class="muted tiny">Empty — add your domain aliases above
+         (e.g. nyc → new york city).</p>`;
+  } catch { /* dictionary endpoint unavailable — leave as-is */ }
+}
+$("#btn-syn-add").onclick = async () => {
+  const a = $("#syn-alias").value.trim(), c = $("#syn-canon").value.trim();
+  if (!a || !c) return toast("Give both an alias and a canonical value", true);
+  try {
+    await api("/api/synonyms", { method: "PUT", body: JSON.stringify({ [a]: c }) });
+    $("#syn-alias").value = ""; $("#syn-canon").value = "";
+    await loadSynonyms(); toast(`Saved ${a} → ${c}`);
+  } catch (err) { toast("Save failed: " + err.message, true); }
+};
+$("#syn-table").onclick = async (e) => {
+  const b = e.target.closest("[data-syn]"); if (!b) return;
+  try {
+    await api(`/api/synonyms/${encodeURIComponent(b.dataset.syn)}`, { method: "DELETE" });
+    await loadSynonyms();
+  } catch (err) { toast(err.message, true); }
 };
 
 /* ---------- reconcile (source -> target mappings) ---------- */
@@ -924,3 +1179,1073 @@ async function ask() {
     await refreshMappings();
   } catch {}
 })();
+
+/* ---------- govern: catalog / lineage / glossary ---------- */
+const lvlPill = (l) => ({ restricted: "pill-crit", confidential: "pill-warn",
+  internal: "pill-info" }[l] || "pill-info");
+
+async function loadGovern() {
+  // catalog
+  try {
+    const cat = await api("/api/catalog");
+    $("#gov-catalog").innerHTML = cat.length
+      ? `<table><thead><tr><th>dataset</th><th>owner</th><th>steward</th>
+         <th>tier</th><th>sensitivity</th><th>tags</th>
+         <th class="num">classified cols</th></tr></thead><tbody>` +
+        cat.map(e => `<tr>
+          <td class="mono">${e.source}.${e.dataset}</td>
+          <td>${e.owner || '<span class="muted">—</span>'}</td>
+          <td>${e.steward || '<span class="muted">—</span>'}</td>
+          <td>${e.tier ? `<span class="pill pill-info">${e.tier}</span>` : ""}</td>
+          <td><span class="pill ${lvlPill(e.level)}">${e.level}</span></td>
+          <td>${(e.tags || []).map(t => `<span class="pill pill-info" style="margin-right:4px">${t}</span>`).join("")}</td>
+          <td class="num">${Object.keys(e.columns || {}).length}</td>
+        </tr>`).join("") + `</tbody></table>`
+      : `<p class="muted">Nothing catalogued yet — classify a dataset or save stewardship below.</p>`;
+  } catch {}
+
+  // stewardship form for the selected dataset
+  if (state.source && state.dataset) {
+    try {
+      const e = await api(`/api/catalog/${encodeURIComponent(state.source)}/${encodeURIComponent(state.dataset)}`);
+      $("#gov-owner").value = e.owner || "";
+      $("#gov-steward").value = e.steward || "";
+      $("#gov-tier").value = e.tier || "";
+      $("#gov-tags").value = (e.tags || []).join(", ");
+      $("#gov-desc").value = e.description || "";
+      renderGovColumns(e);
+    } catch {}
+  }
+
+  // lineage
+  try {
+    const g = await api("/api/lineage");
+    $("#lin-table").innerHTML = g.edges.length
+      ? `<table><thead><tr><th>upstream</th><th></th><th>downstream</th>
+         <th>job</th><th class="num">cols</th><th></th></tr></thead><tbody>` +
+        g.edges.map(e => `<tr>
+          <td class="mono">${e.upstream}</td><td>→</td>
+          <td class="mono">${e.downstream}</td><td>${e.job}</td>
+          <td class="num">${(e.column_map || []).length}</td>
+          <td><button class="btn ghost lin-del" data-id="${e.id}">rm</button></td>
+        </tr>`).join("") + `</tbody></table>`
+      : `<p class="muted">No edges — reconcile a mapping or add one above.</p>`;
+  } catch {}
+
+  // glossary
+  try {
+    const terms = await api("/api/glossary");
+    $("#gl-table").innerHTML = terms.length
+      ? `<table><thead><tr><th>term</th><th>definition</th><th>owner</th>
+         <th>columns</th><th></th></tr></thead><tbody>` +
+        terms.map(t => `<tr>
+          <td><b>${t.name}</b></td><td>${t.definition || ""}</td>
+          <td>${t.owner || ""}</td>
+          <td class="mono tiny">${(t.columns || []).join("<br/>")}</td>
+          <td><button class="btn ghost gl-del" data-name="${t.name}">rm</button></td>
+        </tr>`).join("") + `</tbody></table>`
+      : `<p class="muted">No terms yet.</p>`;
+  } catch {}
+}
+
+function renderGovColumns(entry) {
+  const cols = Object.entries(entry.columns || {});
+  $("#gov-columns").innerHTML = cols.length
+    ? `<table><thead><tr><th>column</th><th>classification</th>
+       <th>level</th><th>evidence</th><th>confirmed</th></tr></thead><tbody>` +
+      cols.map(([c, m]) => `<tr>
+        <td class="mono">${c}</td>
+        <td>${m.classification || ""}</td>
+        <td><span class="pill ${lvlPill(m.level)}">${m.level || ""}</span></td>
+        <td class="tiny muted">${(m.signals || []).join("; ")}</td>
+        <td>${m.confirmed ? "✔" : '<span class="muted">auto</span>'}</td>
+      </tr>`).join("") + `</tbody></table>` : "";
+}
+
+$("#btn-gov-refresh").onclick = loadGovern;
+
+$("#btn-gov-save").onclick = async () => {
+  if (!state.source || !state.dataset) { toast("select a dataset first"); return; }
+  const fields = {
+    owner: $("#gov-owner").value || null,
+    steward: $("#gov-steward").value || null,
+    tier: $("#gov-tier").value || null,
+    description: $("#gov-desc").value || null,
+    tags: $("#gov-tags").value.split(",").map(s => s.trim()).filter(Boolean),
+  };
+  try {
+    await api(`/api/catalog/${encodeURIComponent(state.source)}/${encodeURIComponent(state.dataset)}`,
+              { method: "PUT", body: JSON.stringify(fields) });
+    loadGovern();
+  } catch (err) { toast(err.message, true); }
+};
+
+$("#btn-gov-classify").onclick = async () => {
+  if (!state.source || !state.dataset) { toast("select a dataset first"); return; }
+  try {
+    const e = await api(`/api/catalog/${encodeURIComponent(state.source)}/${encodeURIComponent(state.dataset)}/classify`,
+                        { method: "POST" });
+    renderGovColumns(e);
+    loadGovern();
+  } catch (err) { toast(err.message, true); }
+};
+
+$("#btn-lin-add").onclick = async () => {
+  const up = $("#lin-up").value.trim(), dn = $("#lin-down").value.trim();
+  if (!up || !dn) return;
+  const job = $("#lin-job").value.trim() || "manual";
+  try {
+    await api("/api/lineage", { method: "POST",
+      body: JSON.stringify({ upstream: up, downstream: dn, job }) });
+    $("#lin-up").value = $("#lin-down").value = $("#lin-job").value = "";
+    loadGovern();
+  } catch (err) { toast(err.message, true); }
+};
+
+$("#lin-table").onclick = async (e) => {
+  const b = e.target.closest(".lin-del");
+  if (!b) return;
+  await api(`/api/lineage/${b.dataset.id}`, { method: "DELETE" });
+  loadGovern();
+};
+
+$("#btn-lin-impact").onclick = async () => {
+  const n = $("#lin-impact-node").value.trim();
+  if (!n) return;
+  const r = await api(`/api/lineage/${encodeURIComponent(n)}/impact`);
+  $("#lin-impact").innerHTML =
+    `<div class="sectionlabel">Impact of ${r.node} — ${r.impact_count} downstream node(s)</div>` +
+    (r.affected.length
+      ? `<table><thead><tr><th>node</th><th>sensitivity</th><th>tier</th>
+         <th>owner</th></tr></thead><tbody>` +
+        r.affected.map(a => `<tr><td class="mono">${a.node}</td>
+          <td><span class="pill ${lvlPill(a.level)}">${a.level}</span></td>
+          <td>${a.tier || ""}</td><td>${a.owner || ""}</td></tr>`).join("") +
+        `</tbody></table>` : "");
+};
+
+$("#btn-gl-add").onclick = async () => {
+  const name = $("#gl-name").value.trim();
+  if (!name) return;
+  await api(`/api/glossary/${encodeURIComponent(name)}`, { method: "PUT",
+    body: JSON.stringify({
+      definition: $("#gl-def").value,
+      owner: $("#gl-owner").value || null,
+      columns: $("#gl-cols").value.split(",").map(s => s.trim()).filter(Boolean) }) });
+  $("#gl-name").value = $("#gl-def").value = $("#gl-owner").value = $("#gl-cols").value = "";
+  loadGovern();
+};
+
+$("#gl-table").onclick = async (e) => {
+  const b = e.target.closest(".gl-del");
+  if (!b) return;
+  await api(`/api/glossary/${encodeURIComponent(b.dataset.name)}`, { method: "DELETE" });
+  loadGovern();
+};
+
+/* ---------- ETL designer ---------- */
+const etl = { nodes: [], edges: [], selected: null,
+              comps: {}, seq: 0, srcs: null, dsc: {} };
+
+async function etlInit() {
+  if (!Object.keys(etl.comps).length) {
+    try {
+      for (const c of await api("/api/etl/components")) etl.comps[c.type] = c;
+      $("#etl-palette").innerHTML = Object.values(etl.comps).map(c =>
+        `<span class="etl-pal" draggable="true" data-t="${c.type}" title="${esc(c.desc)}">${c.label}</span>`
+      ).join("");
+    } catch {}
+  }
+  try {
+    const list = await api("/api/etl");
+    $("#etl-load").innerHTML = `<option value="">—</option>` +
+      list.map(n => `<option>${n}</option>`).join("");
+  } catch {}
+  try {   // sources for the property-form dropdowns (cached)
+    etl.srcs = (await api("/api/sources")).map(s => s.name);
+  } catch { etl.srcs = etl.srcs || []; }
+}
+
+$("#etl-palette").addEventListener("click", (e) => {
+  const p = e.target.closest(".etl-pal");
+  if (p) etlAddNode(p.dataset.t);
+});
+
+/* palette -> canvas drag & drop */
+$("#etl-palette").addEventListener("dragstart", (e) => {
+  const p = e.target.closest(".etl-pal");
+  if (p) e.dataTransfer.setData("text/etl-type", p.dataset.t);
+});
+const _etlCv = $("#etl-canvas");
+_etlCv.addEventListener("dragover", (e) => {
+  if (e.dataTransfer.types.includes("text/etl-type")) {
+    e.preventDefault(); _etlCv.classList.add("drop-ok");
+  }
+});
+_etlCv.addEventListener("dragleave", () => _etlCv.classList.remove("drop-ok"));
+_etlCv.addEventListener("drop", (e) => {
+  const t = e.dataTransfer.getData("text/etl-type");
+  _etlCv.classList.remove("drop-ok");
+  if (!t) return;
+  e.preventDefault();
+  const r = _etlCv.getBoundingClientRect();
+  etlAddNode(t, { x: e.clientX - r.left + _etlCv.scrollLeft - 70,
+                  y: e.clientY - r.top + _etlCv.scrollTop - 20 });
+});
+
+const ETL_CONFIG_TEMPLATES = {
+  source: { source: "my_source", dataset: "table_or_file" },
+  target: { mode: "table", source: "my_source", dataset: "target_table",
+    load_type: "insert" },   // load_type: insert | truncate | upsert (+ keys: ["id"] for upsert)
+  expression: { columns: [{ name: "new_col", expr: "col_a + col_b" }] },
+  filter: { condition: "amount > 0" },
+  sorter: { by: ["col"], order: ["asc"] },
+  rank: { by: "amount", group_by: ["region"], top_n: 5 },
+  sequence: { as: "seq_id", start: 1 },
+  select: { columns: [], rename: {}, drop: [] },
+  lookup: { source: "ref_source", dataset: "ref_table", key: "id",
+            return_columns: ["name"] },
+  joiner: { master_key: "id", how: "inner" },
+  union: {},
+  router: { groups: [{ name: "valid", condition: "amount > 0" },
+                     { name: "bad", condition: "amount <= 0" }] },
+  aggregator: { group_by: ["key"],
+                aggs: [{ col: "amount", op: "sum", as: "total" }] },
+  dedup: { mode: "exact", columns: [] },
+  pivot: { index: "row_key", columns: "pivot_col", values: "val",
+           agg: "sum" },
+  unpivot: { id_vars: ["id"], value_vars: [] },
+};
+
+function etlAddNode(type, pos, name, config) {
+  const id = "n" + (++etl.seq);
+  const n = { id, type, name: name || (type + "_" + etl.seq),
+              config: config ??
+                JSON.parse(JSON.stringify(ETL_CONFIG_TEMPLATES[type] || {})),
+              pos: pos || { x: 30 + (etl.seq % 6) * 160,
+                            y: 30 + Math.floor(etl.seq / 6) * 90 } };
+  etl.nodes.push(n);
+  etlDraw();
+  etlSelect(id);
+  return n;
+}
+
+function etlSpec() {
+  return { name: $("#etl-name").value.trim() || "pipeline",
+           nodes: etl.nodes.map(n => ({ id: n.id, type: n.type,
+             name: n.name, config: n.config, pos: n.pos })),
+           edges: etl.edges.map(e => ({ ...e })) };
+}
+
+function etlLoadSpec(spec) {
+  etl.nodes = spec.nodes.map(n => ({ ...n }));
+  etl.edges = spec.edges.map(e => ({ ...e }));
+  etl.seq = Math.max(0, ...spec.nodes.map(n => {
+    const m = /^n(\d+)$/.exec(n.id); return m ? +m[1] : 0; }));
+  etl.selected = null;
+  $("#etl-name").value = spec.name || "";
+  etlDraw();
+}
+
+function etlCenter(n) {
+  const el = document.querySelector(`.etl-node[data-id="${n.id}"]`);
+  const w = el ? el.offsetWidth : 140, h = el ? el.offsetHeight : 50;
+  return { x: n.pos.x + w / 2, y: n.pos.y + h / 2 };
+}
+
+/* port model — mirrors engine: router groups are out-ports,
+   joiner inputs are in-ports 0 (master) / 1 (detail) */
+function etlInPorts(n) {
+  const c = etl.comps[n.type] || {};
+  if (n.type === "joiner")
+    return [{ port: 0, label: "M" }, { port: 1, label: "D" }];
+  if ((c.min_inputs || 0) === 0 && (c.max_inputs || 0) === 0) return [];
+  return [{ port: null, label: "" }];
+}
+function etlOutPorts(n) {
+  if (n.type === "target") return [];
+  if (n.type === "router") {
+    const g = ((n.config || {}).groups || []).map(x => x.name)
+      .concat(["default"]);
+    return g.map(name => ({ port: name, label: name }));
+  }
+  return [{ port: null, label: "" }];
+}
+
+function etlPortXY(nodeId, dir, portVal) {
+  const node = etl.nodes.find(n => n.id === nodeId);
+  if (!node) return { x: 0, y: 0 };
+  const el = [...document.querySelectorAll(
+    `.etl-node[data-id="${nodeId}"] .etl-port.${dir}`)]
+    .find(p => p.dataset.p === String(portVal ?? ""));
+  const cv = $("#etl-canvas").getBoundingClientRect();
+  const cvs = $("#etl-canvas");
+  if (el) {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2 - cv.left + cvs.scrollLeft,
+             y: r.top + r.height / 2 - cv.top + cvs.scrollTop };
+  }
+  return etlCenter(node);
+}
+
+function etlDraw() {
+  const cv = $("#etl-canvas");
+  cv.querySelectorAll(".etl-node").forEach(x => x.remove());
+  for (const n of etl.nodes) {
+    const ins = etlInPorts(n), outs = etlOutPorts(n);
+    const el = document.createElement("div");
+    el.className = "etl-node" + (etl.selected === n.id ? " sel" : "");
+    el.dataset.id = n.id;
+    el.style.left = n.pos.x + "px"; el.style.top = n.pos.y + "px";
+    el.style.minHeight =
+      Math.max(50, 24 + Math.max(ins.length, outs.length) * 15) + "px";
+    el.innerHTML = `<div class="n-name">${esc(n.name)}</div>
+      <div class="n-type">${etl.comps[n.type]?.label || n.type}</div>
+      <div class="n-ops"><span class="n-del" title="delete">✕</span></div>`
+      + ins.map((p, i) =>
+        `<span class="etl-port in" data-p="${p.port ?? ""}"
+           style="top:${16 + i * 15}px" title="input${p.label ? " " + p.label : ""}">
+           <span class="plabel">${esc(p.label)}</span></span>`).join("")
+      + outs.map((p, i) =>
+        `<span class="etl-port out" data-p="${p.port ?? ""}"
+           style="top:${16 + i * 15}px" title="output${p.label ? " " + p.label : ""}">
+           <span class="plabel">${esc(p.label)}</span></span>`).join("");
+    el.onmousedown = (ev) => etlDrag(ev, n);
+    el.querySelector(".n-del").onclick = (ev) => { ev.stopPropagation(); etlDelNode(n.id); };
+    el.onclick = () => { etlSelect(n.id); };
+    el.querySelectorAll(".etl-port.out").forEach(p =>
+      p.onmousedown = (ev) => { ev.stopPropagation(); etlWireStart(ev, n, p.dataset.p || null); });
+    cv.appendChild(el);
+  }
+  // edges — anchored port → port
+  const svg = $("#etl-edges");
+  svg.innerHTML = "";
+  for (const e of etl.edges) {
+    const a = etl.nodes.find(n => n.id === e.from),
+          b = etl.nodes.find(n => n.id === e.to);
+    if (!a || !b) continue;
+    const p = etlPortXY(e.from, "out", e.from_port),
+          q = etlPortXY(e.to, "in", e.to_port);
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    const mx = (p.x + q.x) / 2;
+    path.setAttribute("d", `M${p.x},${p.y} C${mx},${p.y} ${mx},${q.y} ${q.x},${q.y}`);
+    path.innerHTML = `<title>click to remove ${a.name}${e.from_port ? ":" + e.from_port : ""}→${b.name}${b.type === "joiner" ? " (" + (e.to_port ? "detail" : "master") + ")" : ""}</title>`;
+    path.onclick = () => { etl.edges = etl.edges.filter(x => x !== e); etlDraw(); };
+    svg.appendChild(path);
+  }
+  etlShowProps();
+}
+
+/* drag a wire from an out-port to an in-port — Informatica-style linking */
+function etlWireStart(ev, fromNode, fromPort) {
+  ev.preventDefault();
+  const svg = $("#etl-edges"), cvs = $("#etl-canvas");
+  const cv = cvs.getBoundingClientRect();
+  const start = etlPortXY(fromNode.id, "out", fromPort);
+  const wire = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  wire.setAttribute("class", "wire-tmp");
+  svg.appendChild(wire);
+  // highlight every in-port that can accept this wire (any node but self)
+  const targets = [...document.querySelectorAll(".etl-port.in")]
+    .filter(p => p.closest(".etl-node")?.dataset.id !== fromNode.id);
+  targets.forEach(p => p.classList.add("hot"));
+  const pt = (m) => ({ x: m.clientX - cv.left + cvs.scrollLeft,
+                       y: m.clientY - cv.top + cvs.scrollTop });
+  const move = (m) => {
+    const q = pt(m), mx = (start.x + q.x) / 2;
+    wire.setAttribute("d",
+      `M${start.x},${start.y} C${mx},${start.y} ${mx},${q.y} ${q.x},${q.y}`);
+  };
+  move(ev);
+  const up = (m) => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    wire.remove();
+    targets.forEach(p => p.classList.remove("hot"));
+    const t = document.elementFromPoint(m.clientX, m.clientY)
+      ?.closest?.(".etl-port.in");
+    if (!t) { toast("drop the wire on an input port"); return; }
+    const toEl = t.closest(".etl-node"), toId = toEl?.dataset.id;
+    const toNode = etl.nodes.find(n => n.id === toId);
+    if (!toNode) return;
+    if (toId === fromNode.id) {
+      toast("can't wire a node to itself", true); return;
+    }
+    const toPort = t.dataset.p === "" ? null : +t.dataset.p;
+    const toComp = etl.comps[toNode.type] || {};
+    if (toNode.type === "joiner")      // replace only the wire on that port
+      etl.edges = etl.edges.filter(e =>
+        !(e.to === toId && (e.to_port ?? 0) === (toPort ?? 0)));
+    else if (toComp.max_inputs === 1)  // single-input: replace existing wire
+      etl.edges = etl.edges.filter(e => e.to !== toId);
+    // multi-input (union…): keep existing wires, add another
+    if (etl.edges.some(e => e.from === fromNode.id && e.to === toId
+        && e.from_port === fromPort && e.to_port === toPort)) {
+      etlDraw(); return;
+    }
+    etl.edges.push({ from: fromNode.id, to: toId,
+                     from_port: fromPort, to_port: toPort });
+    etlDraw();
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+function etlDrag(ev, n) {
+  if (ev.target.closest(".n-ops")) return;
+  ev.preventDefault();
+  const sx = ev.clientX - n.pos.x, sy = ev.clientY - n.pos.y;
+  const move = (m) => {
+    n.pos.x = Math.max(0, m.clientX - sx);
+    n.pos.y = Math.max(0, m.clientY - sy);
+    const el = document.querySelector(`.etl-node[data-id="${n.id}"]`);
+    el.style.left = n.pos.x + "px"; el.style.top = n.pos.y + "px";
+    // redraw just the edges touching n
+    etlDrawEdgesOnly();
+  };
+  const up = () => { document.removeEventListener("mousemove", move);
+                     document.removeEventListener("mouseup", up); };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+function etlDrawEdgesOnly() { etlDraw(); }
+
+function etlSelect(id) {
+  etl.selected = id;
+  etlDraw();
+}
+
+function etlDelNode(id) {
+  etl.nodes = etl.nodes.filter(n => n.id !== id);
+  etl.edges = etl.edges.filter(e => e.from !== id && e.to !== id);
+  if (etl.selected === id) etl.selected = null;
+  etlDraw();
+}
+
+/* ---------- per-component property forms (Informatica-style dialogs) ----------
+   Field types: text | num | bool | select{options} | source | dataset{src} |
+   collist (comma input <-> array) | rows{cols,pack?,unpack?,keys?}.
+   `show: cfg => bool` hides conditional fields; `refresh:true` re-renders
+   the form on change (for fields others depend on, e.g. target mode). */
+const _AGG_OPS = ["sum","count","avg","min","max","first","last","nunique",
+                  "std","median"];
+const ETL_FORMS = {
+  source: [
+    {k:"source", label:"source", type:"source", req:1},
+    {k:"dataset", label:"dataset", type:"dataset", src:"source", req:1},
+    {k:"limit", label:"row limit", type:"num"}],
+  target: [
+    {k:"mode", label:"mode", type:"select",
+     options:["preview","file","dataset","table"], refresh:true, req:1},
+    {k:"path", label:"output path", type:"text",
+     show:c=>["file","dataset"].includes(c.mode), req:1},
+    {k:"format", label:"format", type:"select", options:["csv","parquet"],
+     show:c=>c.mode==="file"},
+    {k:"source", label:"target source", type:"source",
+     show:c=>c.mode==="table", req:1},
+    {k:"dataset", label:"target table", type:"dataset", src:"source",
+     show:c=>c.mode==="table", req:1},
+    {k:"load_type", label:"load type", type:"select",
+     options:["insert","truncate","upsert","fail"], show:c=>c.mode==="table",
+     cur:c=>c.load_type || ({append:"insert",replace:"truncate",fail:"fail"}[c.if_exists]) || "insert",
+     refresh:true},
+    {k:"keys", label:"upsert keys (comma-separated)", type:"collist",
+     show:c=>c.mode==="table" && (c.load_type==="upsert" ||
+       (!c.load_type && c.if_exists==="upsert"))}],
+  expression: [
+    {k:"columns", label:"derived columns", type:"rows", req:1,
+     cols:[{k:"name",label:"name"},{k:"expr",label:"expression"}]}],
+  filter: [
+    {k:"condition", label:"condition", type:"text", req:1}],
+  sorter: [
+    {k:"sort", label:"sort columns", type:"rows", req:1,
+     keys:["by","order"],
+     cols:[{k:"column",label:"column"},
+           {k:"dir",label:"order",type:"select",options:["asc","desc"]}],
+     pack:r=>({by:r.map(x=>x.column).filter(Boolean),
+               order:r.map(x=>x.dir||"asc")}),
+     unpack:c=>(c.by||[]).map((x,i)=>({column:x,dir:(c.order||[])[i]||"asc"}))}],
+  rank: [
+    {k:"by", label:"rank by", type:"text", req:1},
+    {k:"order", label:"order", type:"select", options:["desc","asc"]},
+    {k:"group_by", label:"group by", type:"collist"},
+    {k:"as", label:"rank column", type:"text"},
+    {k:"top_n", label:"top N", type:"num"}],
+  sequence: [
+    {k:"as", label:"sequence column", type:"text"},
+    {k:"start", label:"start at", type:"num"}],
+  select: [
+    {k:"columns", label:"keep columns", type:"collist"},
+    {k:"renames", label:"rename", type:"rows", keys:["rename"],
+     cols:[{k:"from",label:"from"},{k:"to",label:"to"}],
+     pack:r=>({rename:Object.fromEntries(
+                r.map(x=>[x.from,x.to]).filter(([a,b])=>a&&b))}),
+     unpack:c=>Object.entries(c.rename||{}).map(([from,to])=>({from,to}))},
+    {k:"drop", label:"drop columns", type:"collist"}],
+  lookup: [
+    {k:"source", label:"ref source", type:"source", req:1},
+    {k:"dataset", label:"ref dataset", type:"dataset", src:"source", req:1},
+    {k:"key", label:"join key (input side)", type:"text", req:1},
+    {k:"ref_key", label:"ref key (if different)", type:"text"},
+    {k:"return_columns", label:"return columns", type:"collist"}],
+  joiner: [
+    {k:"master_key", label:"master key", type:"text", req:1},
+    {k:"detail_key", label:"detail key (if different)", type:"text"},
+    {k:"how", label:"join type", type:"select",
+     options:["inner","left","right","outer"]}],
+  union: [
+    {k:"align_columns", label:"align columns by name", type:"bool"}],
+  router: [
+    {k:"groups", label:"output groups", type:"rows", req:1,
+     cols:[{k:"name",label:"group"},{k:"condition",label:"condition"}]}],
+  aggregator: [
+    {k:"group_by", label:"group by", type:"collist"},
+    {k:"aggs", label:"aggregates", type:"rows", req:1,
+     cols:[{k:"col",label:"column"},
+           {k:"op",label:"op",type:"select",options:_AGG_OPS},
+           {k:"as",label:"as"}]}],
+  dedup: [
+    {k:"mode", label:"mode", type:"select", options:["exact","semantic"],
+     refresh:true},
+    {k:"columns", label:"key columns", type:"collist"},
+    {k:"threshold", label:"similarity threshold", type:"num",
+     show:c=>c.mode==="semantic"}],
+  pivot: [
+    {k:"index", label:"row keys", type:"collist", req:1},
+    {k:"columns", label:"column field", type:"text", req:1},
+    {k:"values", label:"value field", type:"text", req:1},
+    {k:"agg", label:"aggregate", type:"select", options:_AGG_OPS}],
+  unpivot: [
+    {k:"id_vars", label:"id columns", type:"collist"},
+    {k:"value_vars", label:"value columns", type:"collist"},
+    {k:"name_col", label:"name column", type:"text"},
+    {k:"value_col", label:"value column", type:"text"}],
+};
+
+async function etlFillDatasets(sel, srcName, curVal) {
+  if (!srcName) {
+    sel.innerHTML = `<option value="">— pick a source first —</option>`;
+    return;
+  }
+  if (!etl.dsc[srcName]) {
+    try {
+      const r = await api(
+        `/api/sources/${encodeURIComponent(srcName)}/datasets`);
+      etl.dsc[srcName] = r.datasets || [];
+    } catch { etl.dsc[srcName] = []; }
+  }
+  const opts = etl.dsc[srcName];
+  sel.innerHTML = `<option value="">—</option>` +
+    opts.map(d => `<option ${d === curVal ? "selected" : ""}>${esc(d)}</option>`)
+        .join("") +
+    (curVal && !opts.includes(curVal)
+       ? `<option selected>${esc(curVal)}</option>` : "");
+}
+
+/* canonical stringify (key-order independent) for semantic comparison */
+function etlCanon(o) {
+  if (Array.isArray(o)) return "[" + o.map(etlCanon).join(",") + "]";
+  if (o && typeof o === "object")
+    return "{" + Object.keys(o).sort()
+      .map(k => JSON.stringify(k) + ":" + etlCanon(o[k])).join(",") + "}";
+  return JSON.stringify(o);
+}
+
+function etlRenderForm(n) {
+  const host = $("#etl-p-form");
+  if (!host) return;
+  const spec = ETL_FORMS[n.type];
+  host.innerHTML = "";
+  if (!spec || !spec.length) {
+    host.innerHTML = `<div class="tiny muted">no configurable properties</div>`;
+    host.dataset.vis = "";
+    return;
+  }
+  host.dataset.vis = spec.filter(f => !f.show || f.show(n.config))
+    .map(f => f.k + ":" + f.type).join("|");
+  for (const f of spec) {
+    if (f.show && !f.show(n.config)) continue;
+    const wrap = document.createElement("div");
+    wrap.className = "etl-f";
+    const req = f.req ? `<span class="etl-req">*</span>` : "";
+    if (f.type === "rows") {
+      wrap.innerHTML = `<label class="tiny">${esc(f.label)}${req}</label>`;
+      const tbl = document.createElement("table");
+      tbl.className = "etl-rows"; tbl.dataset.f = f.k;
+      tbl.innerHTML = `<thead><tr>${f.cols.map(c =>
+        `<th>${esc(c.label)}</th>`).join("")}<th></th></tr></thead><tbody></tbody>`;
+      const tb = tbl.querySelector("tbody");
+      const addRow = (vals = {}) => {
+        const tr = document.createElement("tr");
+        tr.className = "etl-frow";
+        for (const c of f.cols) {
+          const td = document.createElement("td");
+          td.innerHTML = c.type === "select"
+            ? `<select data-ck="${c.k}">${c.options.map(o =>
+                `<option ${String(vals[c.k]) === o ? "selected" : ""}>${o}</option>`
+              ).join("")}</select>`
+            : `<input data-ck="${c.k}" value="${esc(vals[c.k] ?? "")}"/>`;
+          td.firstChild.addEventListener("input", () => etlSyncForm(n));
+          tr.appendChild(td);
+        }
+        const td = document.createElement("td");
+        td.innerHTML = `<span class="etl-row-del" title="remove">✕</span>`;
+        td.firstChild.onclick = () => { tr.remove(); etlSyncForm(n); };
+        tr.appendChild(td);
+        tb.appendChild(tr);
+      };
+      const cur = f.unpack ? f.unpack(n.config) : (n.config[f.k] || []);
+      (cur.length ? cur : [{}]).forEach(addRow);
+      const addBtn = document.createElement("button");
+      addBtn.className = "btn ghost etl-row-add"; addBtn.type = "button";
+      addBtn.textContent = "+ row";
+      addBtn.onclick = () => addRow();
+      wrap.appendChild(tbl); wrap.appendChild(addBtn);
+    } else if (f.type === "source") {
+      const cur = n.config[f.k], opts = etl.srcs || [];
+      wrap.innerHTML = `<label class="tiny">${esc(f.label)}${req}</label>
+        <select data-fk="${f.k}"><option value="">—</option>
+        ${opts.map(s => `<option ${s === cur ? "selected" : ""}>${esc(s)}</option>`).join("")}
+        ${cur && !opts.includes(cur) ? `<option selected>${esc(cur)}</option>` : ""}</select>`;
+      wrap.querySelector("select").addEventListener("change", () => {
+        etlSyncForm(n); etlRenderForm(n);   // refresh dependent datasets
+      });
+    } else if (f.type === "dataset") {
+      wrap.innerHTML = `<label class="tiny">${esc(f.label)}${req}</label>`;
+      const sel = document.createElement("select");
+      sel.dataset.fk = f.k;
+      wrap.appendChild(sel);
+      etlFillDatasets(sel, n.config[f.src], n.config[f.k]);
+      sel.addEventListener("change", () => etlSyncForm(n));
+    } else if (f.type === "select") {
+      const cur = f.cur ? f.cur(n.config) : n.config[f.k];
+      wrap.innerHTML = `<label class="tiny">${esc(f.label)}${req}</label>
+        <select data-fk="${f.k}"><option value="">—</option>
+        ${f.options.map(o => `<option ${String(cur) === o ? "selected" : ""}>${o}</option>`).join("")}</select>`;
+      wrap.querySelector("select").addEventListener("change", () => {
+        etlSyncForm(n);
+        if (f.refresh) etlRenderForm(n);
+      });
+    } else if (f.type === "num") {
+      wrap.innerHTML = `<label class="tiny">${esc(f.label)}${req}</label>
+        <input type="number" step="any" data-fk="${f.k}" value="${n.config[f.k] ?? ""}"/>`;
+      wrap.querySelector("input").addEventListener("input", () => etlSyncForm(n));
+    } else if (f.type === "bool") {
+      wrap.innerHTML = `<label class="tiny etl-chk">
+        <input type="checkbox" data-fk="${f.k}" ${n.config[f.k] !== false ? "checked" : ""}/>
+        ${esc(f.label)}</label>`;
+      wrap.querySelector("input").addEventListener("change", () => etlSyncForm(n));
+    } else {   /* text | collist */
+      const v = f.type === "collist"
+        ? (n.config[f.k] || []).join(", ") : (n.config[f.k] ?? "");
+      wrap.innerHTML = `<label class="tiny">${esc(f.label)}${req}</label>
+        <input data-fk="${f.k}" value="${esc(v)}"/>`;
+      wrap.querySelector("input").addEventListener("input", () => etlSyncForm(n));
+    }
+    host.appendChild(wrap);
+  }
+}
+
+/* reflect JSON edits into the form WITHOUT a full re-render when the
+   visible structure is unchanged — a blind re-render destroys the input
+   the user is clicking into (the textarea's change event fires on blur,
+   i.e. in the middle of that click), swallowing the click and losing
+   focus/keystrokes */
+function etlRefreshForm(n) {
+  const host = $("#etl-p-form");
+  if (!host) return;
+  const spec = ETL_FORMS[n.type] || [];
+  const vis = spec.filter(f => !f.show || f.show(n.config))
+    .map(f => f.k + ":" + f.type).join("|");
+  if (host.dataset.vis !== vis) { etlRenderForm(n); return; }
+  for (const f of spec) {
+    if (f.show && !f.show(n.config)) continue;
+    if (f.type === "rows") {
+      const tbl = host.querySelector(`table.etl-rows[data-f="${f.k}"]`);
+      if (!tbl) { etlRenderForm(n); return; }
+      const cur = f.unpack ? f.unpack(n.config) : (n.config[f.k] || []);
+      const existing = [...tbl.querySelectorAll(".etl-frow")].map(tr => {
+        const o = {};
+        tr.querySelectorAll("[data-ck]").forEach(el => {
+          if (el.value !== "") o[el.dataset.ck] = el.value;
+        });
+        return o;
+      }).filter(o => Object.keys(o).length);
+      if (etlCanon(cur) !== etlCanon(existing)) { etlRenderForm(n); return; }
+      continue;
+    }
+    const el = host.querySelector(`[data-fk="${f.k}"]`);
+    if (!el || el === document.activeElement) continue;
+    if (f.type === "bool") el.checked = n.config[f.k] !== false;
+    else if (f.type === "collist") el.value = (n.config[f.k] || []).join(", ");
+    else if (f.type === "source" || f.type === "select") {
+      const cur = String((f.cur ? f.cur(n.config) : n.config[f.k]) ?? "");
+      if (![...el.options].some(o => o.value === cur)) {
+        etlRenderForm(n); return;   // unrepresentable value — needs structural rebuild
+      }
+      el.value = cur;
+    } else if (f.type === "dataset") {
+      if (![...el.options].some(o => o.value === (n.config[f.k] ?? ""))) {
+        etlRenderForm(n); return;
+      }
+      el.value = n.config[f.k] ?? "";
+    } else el.value = n.config[f.k] ?? "";
+  }
+}
+
+/* form -> config: merge live form values into the JSON draft (keeps
+   keys the form doesn't manage), then into n.config + the textarea */
+function etlSyncForm(n) {
+  const host = $("#etl-p-form");
+  if (!host) return;
+  const spec = ETL_FORMS[n.type] || [];
+  let base;
+  try { base = JSON.parse($("#etl-p-config").value || "{}"); }
+  catch { base = { ...n.config }; }
+  for (const f of spec) for (const k of (f.keys || [f.k])) delete base[k];
+  for (const f of spec) {
+    if (f.show && !f.show(base)) continue;
+    if (f.type === "rows") {
+      const rows = [...host.querySelectorAll(
+        `table.etl-rows[data-f="${f.k}"] .etl-frow`)].map(tr => {
+        const o = {};
+        tr.querySelectorAll("[data-ck]").forEach(el => {
+          if (el.value !== "") o[el.dataset.ck] = el.value;
+        });
+        return o;
+      }).filter(o => Object.keys(o).length);
+      if (f.pack) Object.assign(base, f.pack(rows));
+      else if (rows.length) base[f.k] = rows;
+    } else {
+      const el = host.querySelector(`[data-fk="${f.k}"]`);
+      if (!el) continue;
+      if (f.type === "bool") base[f.k] = el.checked;
+      else if (f.type === "num") {
+        if (el.value !== "") base[f.k] = Number(el.value);
+      } else if (f.type === "collist") {
+        const arr = el.value.split(",").map(s => s.trim()).filter(Boolean);
+        if (arr.length) base[f.k] = arr;
+      } else if (el.value) base[f.k] = el.value;
+    }
+  }
+  n.config = base;
+  $("#etl-p-config").value = JSON.stringify(base, null, 1);
+}
+
+function etlShowProps() {
+  const n = etl.nodes.find(x => x.id === etl.selected);
+  const box = $("#etl-props");
+  if (!n) { box.innerHTML = ""; return; }
+  const c = etl.comps[n.type] || {};
+  box.innerHTML = `<table><tbody>
+    <tr><td style="width:110px"><b>${c.label || n.type}</b></td>
+        <td class="tiny muted">${esc(c.desc || "")} required: ${(c.required || []).join(", ") || "—"}</td></tr>
+    <tr><td>name</td><td><input id="etl-p-name" value="${esc(n.name)}"/></td></tr>
+    <tr><td>properties</td><td><div id="etl-p-form"></div></td></tr>
+    <tr><td>config (JSON)</td>
+        <td><textarea id="etl-p-config" rows="4" class="mono">${esc(JSON.stringify(n.config, null, 1))}</textarea>
+        <div class="tiny muted">auto-synced with the form above — edit either</div></td></tr>
+    <tr><td></td><td><button id="btn-etl-apply" class="btn ghost">Apply</button>
+        <span class="tiny muted"> inputs: ${c.min_inputs ?? 0}${c.max_inputs == null ? "+" : "–" + c.max_inputs}${c.multi_out ? " · multi-output" : ""}</span></td></tr>
+  </tbody></table>`;
+  etlRenderForm(n);
+  $("#etl-p-config").addEventListener("change", () => {
+    let cfg;
+    try { cfg = JSON.parse($("#etl-p-config").value || "{}"); }
+    catch { return; }   /* invalid JSON — Apply will flag it */
+    /* no-op edit: re-rendering here would destroy the input the user is
+       clicking into (change fires on blur, mid-click) for zero benefit */
+    if (etlCanon(cfg) === etlCanon(n.config)) return;
+    n.config = cfg;
+    etlRefreshForm(n);
+  });
+  $("#btn-etl-apply").onclick = () => {
+    n.name = $("#etl-p-name").value.trim() || n.name;
+    try { n.config = JSON.parse($("#etl-p-config").value || "{}"); }
+    catch (e) { toast("config is not valid JSON", true); return; }
+    etlDraw();
+  };
+}
+
+function etlResults(html) { $("#etl-results").innerHTML = html; }
+
+function etlErrTable(list, cls) {
+  if (!list.length) return "";
+  return `<table><tbody>` + list.map(e =>
+    `<tr><td><span class="pill ${cls}">${esc(e.node || "pipeline")}</span></td>
+         <td>${esc(e.type || "")}</td><td>${esc(e.message)}</td></tr>`).join("")
+    + `</tbody></table>`;
+}
+
+$("#btn-etl-validate").onclick = async () => {
+  const spec = etlSpec();
+  try {
+    const v = await api("/api/etl/validate", { method: "POST",
+      body: JSON.stringify({ spec, sample: +$("#etl-sample").value || 500 }) });
+    let html = `<div class="sectionlabel">` +
+      (v.valid ? '<span class="pill pill-good">VALID — ran clean on sample</span>'
+               : '<span class="pill pill-crit">INVALID</span>') + `</div>`;
+    html += etlErrTable(v.errors, "pill-crit") + etlErrTable(v.warnings, "pill-warn");
+    if (Object.keys(v.schemas).length) {
+      html += `<div class="sectionlabel">Output schemas (sample)</div><table>` +
+        Object.entries(v.schemas).map(([n, cols]) =>
+          `<tr><td class="mono">${esc(n)}</td><td class="tiny">${esc(JSON.stringify(cols))}</td>
+           <td class="num">${JSON.stringify(v.row_counts[n])}</td></tr>`).join("") + `</table>`;
+    }
+    etlResults(html);
+  } catch (e) { toast(e.message, true); }
+};
+
+$("#btn-etl-preview").onclick = async () => {
+  const spec = etlSpec();
+  try {
+    const p = await api("/api/etl/preview", { method: "POST",
+      body: JSON.stringify({ spec, sample: +$("#etl-sample").value || 500 }) });
+    let html = `<div class="sectionlabel">Sample output — ${p.sample} source rows</div>`;
+    html += etlErrTable(p.errors, "pill-crit");
+    for (const [label, v] of Object.entries(p.views)) {
+      html += `<div class="sectionlabel">${esc(label)}
+        <span class="pill">${v.row_count} rows</span></div><table><tr>` +
+        v.columns.map(c => `<th>${esc(c)}</th>`).join("") + `</tr>` +
+        v.rows.map(r => `<tr>` +
+          v.columns.map(c => `<td>${esc(r[c] == null ? "" : String(r[c]))}</td>`).join("") +
+          `</tr>`).join("") + `</table>`;
+    }
+    etlResults(html);
+  } catch (e) { toast(e.message, true); }
+};
+
+$("#btn-etl-run").onclick = async () => {
+  const spec = etlSpec();
+  if (!spec.nodes.length) return toast("nothing to run", true);
+  if (!confirm("Run this pipeline and write to its targets?")) return;
+  try {
+    const r = await api("/api/etl/start", { method: "POST",
+      body: JSON.stringify({ spec }) });
+    toast(`run ${r.run_id} started - watch it in the ETL Run tab`);
+    runMonWatch(r.run_id);
+    $(`.tab[data-view="etlrun"]`).click();
+    return;
+  } catch (e) { toast(e.message, true); return; }
+};
+
+$("#btn-etl-pseudo").onclick = async () => {
+  try {
+    const r = await api("/api/etl/pseudocode", { method: "POST",
+      body: JSON.stringify({ spec: etlSpec() }) });
+    etlResults(`<div class="sectionlabel">Pseudocode — copy into a ticket/spec</div>
+      <pre class="mono" style="white-space:pre-wrap">${esc(r.pseudocode)}</pre>`);
+  } catch (e) { toast(e.message, true); }
+};
+
+$("#btn-etl-clear").onclick = () => {
+  etl.nodes = []; etl.edges = []; etl.selected = null;
+  etl.seq = 0; $("#etl-name").value = ""; etlDraw(); etlResults("");
+};
+
+$("#btn-etl-import").onclick = () => $("#etl-import-file").click();
+$("#etl-import-file").addEventListener("change", async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  try {
+    const spec = JSON.parse(await f.text());
+    if (!Array.isArray(spec.nodes) || !Array.isArray(spec.edges))
+      throw new Error("missing nodes/edges arrays");
+    etlLoadSpec(spec);
+    if (spec.name) $("#etl-name").value = spec.name;
+    toast(`imported ${spec.name || f.name} — press Save to persist it`);
+  } catch (ex) { toast("not a valid pipeline JSON: " + ex.message, true); }
+  e.target.value = "";
+});
+
+$("#btn-etl-save").onclick = async () => {
+  const spec = etlSpec();
+  if (!spec.nodes.length) { toast("nothing to save", true); return; }
+  try {
+    await api(`/api/etl/${encodeURIComponent(spec.name)}`,
+              { method: "PUT", body: JSON.stringify(spec) });
+    toast(`saved ${spec.name}`);
+    etlInit();                       // refresh saved list
+  } catch (e) { toast(e.message, true); }
+};
+
+$("#etl-load").onchange = async () => {
+  const name = $("#etl-load").value;
+  if (!name) return;
+  try {
+    const spec = await api(`/api/etl/${encodeURIComponent(name)}`);
+    etlLoadSpec(spec);
+    toast(`loaded ${name}`);
+  } catch (e) { toast(e.message, true); }
+};
+
+$("#btn-etl-del").onclick = async () => {
+  const name = $("#etl-load").value;
+  if (!name) { toast("pick a saved pipeline first", true); return; }
+  if (!confirm(`Delete pipeline '${name}'?`)) return;
+  try {
+    await api(`/api/etl/${encodeURIComponent(name)}`, { method: "DELETE" });
+    toast(`deleted ${name}`);
+    $("#btn-etl-clear").click();
+    etlInit();
+  } catch (e) { toast(e.message, true); }
+};
+
+
+/* ================ ETL RUN MONITOR ================ */
+const runmon = { id: null, idx: 0, timer: null };
+
+function runMonStopTimer() {
+  if (runmon.timer) { clearInterval(runmon.timer); runmon.timer = null; }
+  $("#run-live-dot")?.classList.add("hidden");
+}
+
+async function runMonInit() {
+  try {
+    const list = await api("/api/etl");
+    const sel = $("#run-pipeline");
+    const cur = sel.value;
+    sel.innerHTML = `<option value="">—</option>` +
+      list.map(n => `<option>${esc(n)}</option>`).join("");
+    if (list.includes(cur)) sel.value = cur;
+    $("#btn-run-start").disabled = !sel.value;
+  } catch {}
+  runMonHistory();
+}
+
+$("#run-pipeline").onchange = () => {
+  $("#btn-run-start").disabled = !$("#run-pipeline").value;
+};
+
+$("#btn-run-refresh").onclick = () => runMonHistory();
+
+$("#btn-run-start").onclick = async () => {
+  const name = $("#run-pipeline").value;
+  if (!name) return;
+  if (!confirm(`Run pipeline '${name}' now and write to its targets?`)) return;
+  try {
+    const r = await api("/api/etl/start", { method: "POST",
+      body: JSON.stringify({ pipeline: name }) });
+    runMonWatch(r.run_id);
+  } catch (e) { toast(e.message, true); }
+};
+
+$("#btn-run-export").onclick = () => {
+  if (!runmon.id) return;
+  const a = document.createElement("a");
+  a.href = `/api/etl/run/${runmon.id}/export`;
+  a.download = "";
+  document.body.appendChild(a); a.click(); a.remove();
+};
+
+function runMonWatch(runId) {
+  runMonStopTimer();
+  runmon.id = runId; runmon.idx = 0;
+  $("#run-log").innerHTML = "";
+  $("#run-node-summary").innerHTML = "";
+  $("#btn-run-export").disabled = false;
+  $("#run-live-dot").classList.remove("hidden");
+  runMonPoll();
+  runmon.timer = setInterval(runMonPoll, 800);
+}
+
+const _LV = { info: "INFO", success: "OK  ", warn: "WARN", error: "ERR " };
+function runMonAppend(events) {
+  if (!events.length) return;
+  const log = $("#run-log");
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+  for (const e of events) {
+    const line = document.createElement("span");
+    const lvl = e.level || "info";
+    const ts = (e.ts || "").slice(11, 23);
+    const node = e.node ? ` [${e.node}]` : "";
+    line.innerHTML =
+      `<span class="lg-ts">${esc(ts)}</span>` +
+      `<span class="lg-${lvl}">${esc(_LV[lvl] || "INFO")}</span>` +
+      (node ? `<span class="lg-node">${esc(node)}</span>` : "") +
+      ` ${esc(e.message || "")}` +
+      (e.trace ? `\n${esc(e.trace)}` : "") + "\n";
+    line.className = `lg-${lvl}`;
+    log.appendChild(line);
+  }
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+function runMonRenderSummary(sum) {
+  const pill = `<span class="status-pill ${sum.status}">${sum.status}</span>`;
+  const wr = (sum.writes || []).reduce((a, w) => a + (w.rows || 0), 0);
+  $("#run-status-line").innerHTML =
+    `${pill} run <b>${esc(sum.run_id)}</b> - pipeline <b>${esc(sum.pipeline)}</b>` +
+    ` - started ${esc((sum.started || "").slice(11, 19))}` +
+    (sum.finished ? ` - finished ${esc(sum.finished.slice(11, 19))}` : " - running...") +
+    ` - ${wr} row(s) written` + (sum.errors ? ` - ${sum.errors} error(s)` : "");
+  const nodes = Object.entries(sum.nodes || {});
+  if (!nodes.length) { $("#run-node-summary").innerHTML = ""; return; }
+  $("#run-node-summary").innerHTML =
+    `<table><tr><th>node</th><th>type</th><th>status</th>` +
+    `<th class="num">rows in</th><th class="num">rows out</th>` +
+    `<th class="num">ms</th><th>detail</th></tr>` +
+    nodes.map(([name, n]) => {
+      const ro = n.rows_out == null ? "" :
+        (typeof n.rows_out === "object" ? JSON.stringify(n.rows_out) : n.rows_out);
+      return `<tr><td><b>${esc(name)}</b></td><td>${esc(n.type || "")}</td>` +
+        `<td><span class="status-pill ${n.status}">${n.status}</span></td>` +
+        `<td class="num">${n.rows_in ?? ""}</td><td class="num">${ro}</td>` +
+        `<td class="num">${n.ms ?? ""}</td>` +
+        `<td class="tiny">${esc(n.message || "")}</td></tr>`;
+    }).join("") + `</table>`;
+}
+
+async function runMonPoll() {
+  if (!runmon.id) return runMonStopTimer();
+  try {
+    const r = await api(`/api/etl/run/${runmon.id}?since=${runmon.idx}`);
+    runmon.idx = r.next_index;
+    runMonAppend(r.events);
+    runMonRenderSummary(r.summary);
+    if (r.summary.status !== "RUNNING") {
+      runMonStopTimer();
+      runMonHistory();
+    }
+  } catch (e) {
+    runMonStopTimer();
+    toast(e.message, true);
+  }
+}
+
+async function runMonHistory() {
+  try {
+    const runs = await api("/api/etl/run/list");
+    const el = $("#run-history");
+    if (!runs.length) {
+      el.innerHTML = `<div class="muted tiny" style="padding:8px">No runs yet.</div>`;
+      return;
+    }
+    el.innerHTML = `<table><tr><th>status</th><th>pipeline</th>` +
+      `<th>run id</th><th>started</th></tr>` +
+      runs.map(r =>
+        `<tr class="run-history-row${r.run_id === runmon.id ? " active" : ""}" data-run="${esc(r.run_id)}">` +
+        `<td><span class="status-pill ${r.status}">${r.status}</span></td>` +
+        `<td>${esc(r.pipeline)}</td><td class="tiny">${esc(r.run_id)}</td>` +
+        `<td class="tiny">${esc((r.started || "").slice(5, 19).replace("T", " "))}</td></tr>`
+      ).join("") + `</table>`;
+    $$(".run-history-row", el).forEach(row => row.onclick = () => {
+      const id = row.dataset.run;
+      runMonStopTimer();
+      runmon.id = id; runmon.idx = 0;
+      $("#run-log").innerHTML = "";
+      $("#run-node-summary").innerHTML = "";
+      $("#btn-run-export").disabled = false;
+      $$(".run-history-row", el).forEach(x => x.classList.remove("active"));
+      row.classList.add("active");
+      runMonPoll();
+      api(`/api/etl/run/${id}?since=0`).then(r => {
+        if (r.summary.status === "RUNNING" && runmon.id === id) {
+          $("#run-live-dot").classList.remove("hidden");
+          runmon.timer = setInterval(runMonPoll, 800);
+        }
+      }).catch(() => {});
+    });
+  } catch {}
+}

@@ -14,6 +14,7 @@ def get_connector(source_type: str, **kwargs: Any) -> Connector:
     source_type:
         "file"                 -> FileConnector(path=...)
         "database"             -> DBConnector(url=...) or DBConnector.from_params(dialect=..., ...)
+        "s3"                   -> S3Connector (bucket/prefix objects as datasets)
         "mcp" / "aurora-mcp"   -> MCPPostgresConnector (Aurora via RDS Data API
                                   through the awslabs postgres-mcp-server)
         a known dialect name   -> DBConnector.from_params(dialect=source_type, ...)
@@ -25,6 +26,9 @@ def get_connector(source_type: str, **kwargs: Any) -> Connector:
     if st in ("copybook", "ims", "cobol"):
         from .copybook_connector import CopybookConnector
         return CopybookConnector(**kwargs)
+    if st in ("s3", "s3fs"):
+        from .s3_connector import S3Connector
+        return S3Connector(**kwargs)
     if st in ("mcp", "mcp-postgres", "aurora-mcp", "aurora_mcp", "data_api"):
         from .mcp_connector import MCPPostgresConnector
         return MCPPostgresConnector(**kwargs)
